@@ -1,6 +1,6 @@
 # Weekly Worklog Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> Historical implementation plan (2026-11-02). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
 
 **Goal:** Collect local Git activity and dated notes, edit a weekly draft, and explicitly append it to the existing Notion work log.
 
@@ -30,7 +30,7 @@ Write failing tests, run `npm test`, implement date validation, generation, Mark
 ## Task 2: Notion and HTTP boundaries
 
 Files: `test/notion.test.mjs`, `test/server.test.mjs`, `lib/notion.mjs`, `server.mjs`.
-Write failing tests for read/write boundaries and idempotent append, implement the minimum service, run `npm test`. Test against simulated Notion only: do not modify the user's workspace.
+Write failing tests for read/write boundaries and idempotent append, implement the minimum service, run `npm test`. Test against simulated Notion responses without writing to Notion.
 
 ## Task 3: Frontend
 

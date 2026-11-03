@@ -1,5 +1,7 @@
 # Detailed Daily Drafts
 
+> Historical implementation plan (2026-11-02). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
+
 The current default action copies only commit subjects. A single commit can contain many changes across several files, so the resulting draft omits the actual work.
 
 ## Scope and acceptance

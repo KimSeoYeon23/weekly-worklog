@@ -60,7 +60,7 @@ export interface WeeklySummary {
   markdown: string;
   sourceEntries: Entry[];
 }
-export type ConversationProvider = 'codex' | 'kiro';
+export type ConversationProvider = 'codex' | 'kiro' | 'claude';
 export interface ConversationItem {
   id: string;
   source: ConversationProvider;

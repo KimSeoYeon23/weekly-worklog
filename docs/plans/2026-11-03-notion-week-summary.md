@@ -1,6 +1,6 @@
 # Notion past-week summary implementation plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> Historical implementation plan (2026-11-03). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
 
 **Goal:** Import the selected week's existing Notion work log for review and reuse the existing weekly summary flow.
 
@@ -44,7 +44,3 @@ Files: `src/useWorklog.ts`, `src/types.ts`, `src/components/WeeklySummaryPanel.t
 3. Explain the source, redaction, text-only support and review step in help/docs.
 4. Run `npm run check`, `npm test`, `npm run test:ui`; inspect desktop/mobile renders.
 5. Verify real last-week import and one summary in the local app; do not write to Notion.
-
-## Workspace
-
-This project has no Git repository; worktrees and commits do not apply. Execute sequentially in the existing workspace without waiting for additional permission for this authorized feature.

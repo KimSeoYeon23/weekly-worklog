@@ -54,7 +54,8 @@ async function fixture(t) {
   const root = join(base, 'work');
   const codexRoot = join(base, 'codex');
   const kiroRoot = join(base, 'kiro');
-  await Promise.all([mkdir(root), mkdir(codexRoot), mkdir(kiroRoot)]);
+  const claudeRoot = join(base, 'claude');
+  await Promise.all([mkdir(root), mkdir(codexRoot), mkdir(kiroRoot), mkdir(claudeRoot)]);
   const codexFile = join(codexRoot, 'rollout.jsonl');
   const kiroFile = join(kiroRoot, nativeId + '.jsonl');
   await writeFile(
@@ -127,6 +128,7 @@ async function fixture(t) {
     root,
     codexRoot,
     kiroRoot,
+    claudeRoot,
     codexFile,
     kiroFile,
     listKiroSessions,
@@ -476,4 +478,144 @@ test('selected repositories constrain workspace matching and dates use KST messa
   await assert.rejects(() =>
     store.list({ ...range, repositories: ['../escape'] }),
   );
+});
+
+const claudeMessage = (cwd, type, content, extra = {}) => ({
+  type, cwd, sessionId: nativeId, timestamp: '2026-11-02T02:00:00Z',
+  isSidechain: false,
+  message: { role: type, content: typeof content === 'string' ? [{ type: 'text', text: content }] : content,
+    ...(type === 'assistant' ? { stop_reason: 'end_turn' } : {}) },
+  ...extra,
+});
+async function claudeFixture(f, messages, id = nativeId) {
+  const directory = join(f.claudeRoot, 'custom-project-name');
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, id + '.jsonl');
+  await writeFile(path, messages.map(line).join(''));
+  return { directory, path };
+}
+
+test('imports only visible main-session Claude Code messages with existing redaction and frozen previews', async (t) => {
+  const f = await fixture(t);
+  await claudeFixture(f, [
+    { type: 'system', content: 'private system fixture' },
+    claudeMessage(f.root, 'user', '업로드 오류를 검토하자.\n```ts\nprivate code fixture\n```\nconst apiKey = "private credential fixture";\nfixture@example.invalid', { origin: { kind: 'human' } }),
+    claudeMessage(f.root, 'user', 'private metadata fixture', { isMeta: true }),
+    claudeMessage(f.root, 'user', 'private synthetic fixture', { isSynthetic: true }),
+    claudeMessage(f.root, 'user', 'private peer fixture', { origin: { kind: 'peer' } }),
+    ...['channel', 'task-notification', 'coordinator', 'auto-continuation', 'unclassified'].map(kind =>
+      claudeMessage(f.root, 'user', 'private nonhuman fixture', { origin: { kind } })),
+    claudeMessage(f.root, 'user', 'private tool result wrapper', { tool_use_result: { content: 'private result' } }),
+    claudeMessage(f.root, 'user', 'private local command', { message: { role: 'user', content: '<command-name>/clear</command-name>' } }),
+    claudeMessage(f.root, 'user', 'private compact fixture', { isCompactSummary: true }),
+    claudeMessage(f.root, 'user', [{ type: 'tool_result', content: 'private tool result' }, { type: 'text', text: 'private tool wrapper' }]),
+    claudeMessage(f.root, 'assistant', [{ type: 'thinking', thinking: 'private reasoning fixture' }]),
+    claudeMessage(f.root, 'assistant', 'private subagent fixture', { isSidechain: true }),
+    claudeMessage(f.root, 'assistant', 'private aborted fixture', { aborted: true }),
+    claudeMessage(f.root, 'assistant', 'private error fixture', { isApiErrorMessage: true }),
+    claudeMessage(f.root, 'assistant', [{ type: 'text', text: 'private progress fixture' }, { type: 'tool_use', input: { secret: 'private tool input' } }], { message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'text', text: 'private progress fixture' }] } }),
+    claudeMessage(f.root, 'assistant', 'private incomplete fixture', { message: { role: 'assistant', stop_reason: 'max_tokens', content: [{ type: 'text', text: 'private incomplete fixture' }] } }),
+    claudeMessage(f.root, 'assistant', [{ type: 'thinking', thinking: 'private thought' }, { type: 'text', text: '입력 조건을 확인하는 방안을 논의함.' }], { sessionId: undefined, session_id: nativeId }),
+  ]);
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  assert.equal(listed.conversations.length, 3);
+  const item = listed.conversations.find(item => item.source === 'claude');
+  assert(item);
+  assert.equal(item.messageCount, 2);
+  assert.equal(item.title, '업로드 오류를 검토하자.');
+  assert.match(item.id, /^[a-f0-9]{32}$/);
+  const preview = store.preview({ ...range, ids: [item.id] });
+  assert.equal(preview.sources[0].source, 'claude');
+  assert.match(preview.sources[0].text, /입력 조건을 확인하는 방안을 논의함/);
+  assert.doesNotMatch(JSON.stringify(preview), /private|fixture@example|custom-project-name|11111111-1111/);
+  assert.deepEqual(store.getSources(preview.previewId, range), preview.sources);
+});
+
+test('Claude discovery checks recorded working directories and KST boundaries instead of project folder names', async (t) => {
+  const f = await fixture(t);
+  const project = join(f.root, 'api');
+  await mkdir(join(project, '.git'), { recursive: true });
+  await claudeFixture(f, [
+    claudeMessage(project, 'user', 'before-boundary', { timestamp: '2026-11-01T14:59:59Z' }),
+    claudeMessage(project, 'user', [], { message: { role: 'user', content: 'start-boundary' }, timestamp: '2026-11-01T15:00:00Z' }),
+    claudeMessage(project, 'assistant', 'end-boundary', { timestamp: '2026-11-06T14:59:59Z' }),
+    claudeMessage(project, 'assistant', 'after-boundary', { timestamp: '2026-11-06T15:00:00Z' }),
+  ]);
+  const store = createConversationStore(f);
+  const listed = await store.list({ ...range, repositories: ['api'] });
+  assert.equal(listed.conversations.length, 1);
+  assert.equal(listed.conversations[0].source, 'claude');
+  assert.equal(listed.conversations[0].project, 'api');
+  const preview = store.preview({ ...range, ids: [listed.conversations[0].id] });
+  assert.deepEqual(preview.sources.map(item => item.date), [range.start, range.end]);
+  assert.match(JSON.stringify(preview), /start-boundary|end-boundary/);
+  assert.doesNotMatch(JSON.stringify(preview), /before-boundary|after-boundary/);
+});
+
+test('Claude imports reject escaped, mixed-workspace and mismatched sessions and skip linked or subagent files', async (t) => {
+  const f = await fixture(t);
+  const valid = await claudeFixture(f, [claudeMessage(f.root, 'user', '유효한 대화')]);
+  const outsideId = '22222222-2222-4222-8222-222222222222';
+  await claudeFixture(f, [claudeMessage(f.base, 'user', 'private escaped workspace', { sessionId: outsideId })], outsideId);
+  const mixedId = '33333333-3333-4333-8333-333333333333';
+  await claudeFixture(f, [claudeMessage(f.root, 'user', 'private mixed first', { sessionId: mixedId }), claudeMessage(f.base, 'assistant', 'private mixed second', { sessionId: mixedId })], mixedId);
+  const mismatchedId = '44444444-4444-4444-8444-444444444444';
+  await claudeFixture(f, [claudeMessage(f.root, 'user', 'private wrong session')], mismatchedId);
+  const aliasId = '66666666-6666-4666-8666-666666666666';
+  await claudeFixture(f, [claudeMessage(f.root, 'user', 'private wrong alias', { sessionId: aliasId, session_id: nativeId })], aliasId);
+  await symlink(valid.path, join(valid.directory, '55555555-5555-4555-8555-555555555555.jsonl'));
+  await mkdir(join(valid.directory, nativeId, 'subagents'), { recursive: true });
+  await writeFile(join(valid.directory, nativeId, 'subagents', nativeId + '.jsonl'), line(claudeMessage(f.root, 'user', 'private nested agent')));
+  const listed = await createConversationStore(f).list(range);
+  assert.equal(listed.conversations.filter(item => item.source === 'claude').length, 1);
+  assert.doesNotMatch(JSON.stringify(listed), /private|custom-project-name|11111111-1111/);
+});
+
+test('unavailable Claude transcripts do not block Codex or Kiro', async (t) => {
+  const f = await fixture(t);
+  const listed = await createConversationStore({ ...f, claudeRoot: join(f.base, 'missing') }).list(range);
+  assert.equal(listed.conversations.length, 2);
+  assert(listed.warnings.some(warning => warning.startsWith('Claude Code:')));
+  assert.doesNotMatch(JSON.stringify(listed), /worklog-conversations-|\/missing/);
+});
+
+test('oversized Claude transcripts are excluded before reading without blocking the other providers', async (t) => {
+  const f = await fixture(t);
+  const file = await claudeFixture(f, [claudeMessage(f.root, 'user', '크기 제한 검사')]);
+  await truncate(file.path, 65 * 1024 * 1024);
+  const result = await createConversationStore(f).list(range);
+  assert.equal(result.conversations.length, 2);
+  assert(result.warnings.some(warning => warning.includes('크기')));
+  assert.doesNotMatch(JSON.stringify(result), /custom-project-name|11111111-1111/);
+});
+
+test('credential formats never reach conversation titles, previews or frozen model sources', async (t) => {
+  const f = await fixture(t);
+  const v3 = await v3Fixture(f);
+  const credentials = [
+    `sk-proj-${'A'.repeat(48)}`,
+    `sk-ant-api03-${'B'.repeat(48)}`,
+    `github_pat_${'C'.repeat(64)}`,
+    `ntn_${'D'.repeat(48)}`,
+  ];
+  const content = `${credentials.join('\n')}\n업로드 오류 검토`;
+  await writeFile(f.codexFile, [
+    { type: 'session_meta', payload: { cwd: f.root } },
+    codexMessage('user', content),
+  ].map(line).join(''));
+  await writeFile(f.kiroFile, line(kiroPrompt(content)));
+  await appendFile(join(v3.directory, 'messages.jsonl'), line(v3.message({ type: 'user', content })));
+  await claudeFixture(f, [claudeMessage(f.root, 'user', content)]);
+  const store = createConversationStore({ ...f, ...v3 });
+  const listed = await store.list(range);
+  assert.equal(listed.conversations.length, 4);
+  const preview = store.preview({ ...range, ids: listed.conversations.map(item => item.id) });
+  const frozen = store.getSources(preview.previewId, range);
+  for (const data of [listed, preview, frozen]) {
+    const serialized = JSON.stringify(data);
+    for (const credential of credentials) assert(!serialized.includes(credential));
+  }
+  assert(JSON.stringify(preview.sources).includes('업로드 오류 검토'));
+  assert(JSON.stringify(frozen).includes('업로드 오류 검토'));
 });

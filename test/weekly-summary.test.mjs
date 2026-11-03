@@ -42,6 +42,33 @@ const generatorFor = (value = output) =>
     fetchImpl: async () => Response.json(completed(value)),
   });
 
+test('weekly inputs redact credentials, emails and whole private-key blocks without changing daily drafts', async () => {
+  const input = { ...range, entries: [{ date: range.start, markdown: [
+    '### 입력 처리 보완', '- 테스트 미실행',
+    'password=fixture-summary-private', 'fixture@example.invalid',
+    `ntn_${'B'.repeat(48)}`,
+    '-----BEGIN PRIVATE KEY-----', 'opaque-weekly-fixture', '-----END PRIVATE KEY-----',
+  ].join('\n') }] };
+  const original = structuredClone(input);
+  let sources;
+  const result = await createDraftGenerator({
+    apiKey: 'fixture',
+    fetchImpl: async (_url, options) => {
+      sources = JSON.parse(JSON.parse(options.body).input[1].content).sources;
+      return Response.json(completed({ work: [{ text: '입력 처리를 보완함', sourceIds: ['d0'] }], results: [], remaining: [] }));
+    },
+  }).summarize(input);
+  assert.deepEqual(input, original);
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].id, 'd0');
+  assert.equal(sources[0].date, range.start);
+  assert.doesNotMatch(JSON.stringify(sources), /fixture-summary-private|fixture@example\.invalid|ntn-B|opaque-weekly-fixture/);
+  assert.match(sources[0].text, /입력 처리 보완/);
+  assert.match(sources[0].text, /테스트 미실행/);
+  assert.match(result.markdown, /11\.02/);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-summary-private|opaque-weekly-fixture/);
+});
+
 test('weekly summary combines dates and cites the source dates without changing daily drafts', async () => {
   const original = structuredClone(payload);
   let sent;

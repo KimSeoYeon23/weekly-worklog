@@ -1,6 +1,6 @@
 # AI Work Unit Drafts Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> Historical implementation plan (2026-11-02). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
 
 **Goal:** Use OpenAI to group selected commits and dated notes into work-unit drafts with issue, solution, verification and visible source references.
 
@@ -18,7 +18,7 @@
 - Limit output to 40 work units and 10 per day, validate existing daily Markdown bounds before replacement, and keep old drafts on all failures/cancellation. Block concurrent generation and lock notes/editors during generation.
 - Add key configuration guidance and honest missing-key/busy/failure states. Keep the existing local generator functional without a key and preserve all v1 stored drafts.
 - Unit/mock-transport tests cover API format, input/output validation, coverage, evidence-only verification, concurrency, sanitized errors and missing credentials. HTTP negative tests ensure no unauthenticated/cross-origin external calls. Browser tests cover generation, persistence, locks, failure/cancel and missing-key states.
-- Do not send actual private work records to OpenAI during development or write to Notion. No API key is currently configured; live OpenAI response quality cannot yet be verified.
+- Use synthetic records for development tests without writing to Notion. Verify live OpenAI response quality separately from mock-transport checks.
 - Exclusions: streaming, provider selection, server-side history, Notion update/history and live Notion writes.
 
 ## Implementation steps

@@ -1,5 +1,7 @@
 # Weekly Summary Implementation Plan
 
+> Historical implementation plan (2026-11-02). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
+
 **Goal:** Turn the selected week's edited daily work-log drafts into one concise weekly summary, with source dates, editing and copying.
 
 **Architecture:** Add an explicit summary action below the daily draft. Reuse the existing server-only Responses transport and generation lock. Validate daily drafts before sending and require structured summary items with valid source IDs. Store the summary separately from unchanged v1 daily drafts, along with its source snapshot so edits to the daily drafts show a stale warning.

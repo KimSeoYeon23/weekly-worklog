@@ -266,6 +266,12 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
     sources: [source],
     characters: source.text.length,
   };
+  for (const provider of ['codex', 'kiro', 'claude']) {
+    const conversations = [{ ...item, source: provider }];
+    assert.deepEqual(parseConversations({ conversations, warnings: [] }, range).conversations, conversations);
+    const sources = [{ ...source, source: provider }];
+    assert.deepEqual(parseConversationPreview({ ...preview, sources }, range).sources, sources);
+  }
   assert.deepEqual(parseConversationPreview(preview, range), preview);
   for (const change of [
     { id: '../file' },

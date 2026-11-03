@@ -1,6 +1,6 @@
 # React and TypeScript Migration Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> Historical implementation plan (2026-11-02). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
 
 **Goal:** Replace imperative browser JavaScript with a strictly typed React frontend while preserving existing behavior, layout and saved drafts.
 

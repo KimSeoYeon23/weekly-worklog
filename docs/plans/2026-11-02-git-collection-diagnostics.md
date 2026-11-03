@@ -1,6 +1,6 @@
 # Nested Repository Discovery and Collection Diagnostics Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> Historical implementation plan (2026-11-02). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
 
 **Goal:** Discover nested Git repositories and show why a selected repository contributes zero commits.
 
@@ -17,7 +17,7 @@
 - Filter configured-author email consistently with the existing case-insensitive exact comparison. Keep per-repository results atomic on parse failures.
 - Update API types/validation, state reset branches, UI, fixtures, unit tests, browser tests and README together. Display counts and reasons on desktop/mobile; clear diagnostics when sources or dates change.
 - Test real temporary nested repositories, copied `.git` marker files, exclusions, filtering, empty history, missing author, read errors and limits. Test malformed diagnostics and browser display.
-- Verify real workspace discovery and HTTP collection without publishing to Notion. Keep the user's development server running; use a separate port for browser-test server.
+- Verify workspace discovery and HTTP collection without publishing to Notion. Run browser tests on a separate port from the development server.
 - Exclusions: AI summarization, custom author selection, Notion update/history features and durable server-side draft storage.
 
 ## Steps

@@ -4,6 +4,8 @@ import {
   mkdtemp,
   mkdir,
   writeFile,
+  readFile,
+  unlink,
   symlink,
   rm,
   chmod,
@@ -453,4 +455,95 @@ test('redacts refresh/session credentials and email-bearing file labels from fin
   const context = contexts.get(`project\0${commits[0].hash}`);
   assert.match(context, /maximumAttempts = 3/);
   assert.doesNotMatch(context, /fixture-person@example\.invalid|fixture-refresh-value|fixture-refresh-snake|fixture-session-value|fixture-token-value/);
+});
+
+test('missing partial-clone objects fail without executing a configured remote helper', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'worklog-no-lazy-fetch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = fixtureRepository(root, 'project');
+  await writeFile(join(repo.path, 'worker.ts'), 'export const retryCount = 3;');
+  repo.git('add', '.');
+  repo.commit('Retry handling', '2026-11-02T10:00:00+09:00');
+  const blob = repo.git('rev-parse', 'HEAD:worker.ts');
+  const marker = join(root, 'remote-helper-ran');
+  const helper = join(root, 'remote-helper');
+  await writeFile(helper, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed');\nprocess.exit(1);\n`, { mode: 0o700 });
+  repo.git('config', 'core.repositoryformatversion', '1');
+  repo.git('config', 'extensions.partialClone', 'origin');
+  repo.git('config', 'remote.origin.promisor', 'true');
+  repo.git('config', 'remote.origin.partialclonefilter', 'blob:none');
+  repo.git('config', 'remote.origin.url', `ext::${helper}`);
+  repo.git('config', 'protocol.ext.allow', 'always');
+  await unlink(join(repo.path, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+
+  const { commits } = await collectCommits(root, ['project'], '2026-11-02', '2026-11-06');
+  assert.equal(commits.length, 1);
+  await assert.rejects(
+    () => readCommitContexts(root, commits, '2026-11-02', '2026-11-06'),
+    /커밋 변경 내용을 읽지 못했거나 크기 한도를 넘었어요/,
+  );
+  await assert.rejects(() => readFile(marker), { code: 'ENOENT' });
+});
+
+test('Git subprocesses exclude server secrets and force offline reads while preserving user configuration', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'worklog-git-environment-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = fixtureRepository(root, 'project');
+  await writeFile(join(repo.path, 'worker.ts'), 'export const retryCount = 3;');
+  repo.git('add', '.');
+  repo.commit('Retry handling', '2026-11-02T10:00:00+09:00');
+  repo.git('config', '--unset', 'user.email');
+  const home = join(root, 'home');
+  const xdg = join(root, 'config');
+  const bin = join(root, 'bin');
+  await Promise.all([mkdir(home), mkdir(join(xdg, 'git'), { recursive: true }), mkdir(bin)]);
+  await writeFile(join(home, '.gitconfig'), '[user]\nemail = fixture@example.invalid\n');
+  await writeFile(join(xdg, 'git', 'config'), '[core]\nquotepath = false\n');
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const log = join(root, 'git-environment.jsonl');
+  const secretNames = ['OPENAI_API_KEY', 'NOTION_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'WORKLOG_PRIVATE_VALUE'];
+  await writeFile(join(bin, 'git'), `#!${process.execPath}
+const {appendFileSync} = require('node:fs');
+const {spawnSync} = require('node:child_process');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({
+  secretsPresent: ${JSON.stringify(secretNames)}.filter(key => Object.hasOwn(process.env, key)),
+  noLazyFetch: process.env.GIT_NO_LAZY_FETCH,
+  allowedProtocols: process.env.GIT_ALLOW_PROTOCOL,
+  homePreserved: process.env.HOME === ${JSON.stringify(home)},
+  xdgPreserved: process.env.XDG_CONFIG_HOME === ${JSON.stringify(xdg)}
+}) + '\\n');
+const result = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), {stdio: 'inherit'});
+process.exit(result.status ?? 1);
+`, { mode: 0o700 });
+  const script = `
+import assert from 'node:assert/strict';
+import {collectCommits, readCommitContexts} from ${JSON.stringify(new URL('../lib/git.mjs', import.meta.url).href)};
+const {commits} = await collectCommits(${JSON.stringify(root)}, ['project'], '2026-11-02', '2026-11-06');
+assert.equal(commits.length, 1);
+const contexts = await readCommitContexts(${JSON.stringify(root)}, commits, '2026-11-02', '2026-11-06');
+assert.match([...contexts.values()][0], /retryCount = 3/);
+`;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    stdio: 'pipe',
+    timeout: 20000,
+    env: {
+      ...process.env,
+      ...Object.fromEntries(secretNames.map(name => [name, 'fixture-private-value'])),
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: home,
+      XDG_CONFIG_HOME: xdg,
+      GIT_CONFIG_GLOBAL: join(home, '.gitconfig'),
+      GIT_NO_LAZY_FETCH: '0',
+      GIT_ALLOW_PROTOCOL: 'ext:file:https',
+    },
+  });
+  const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert(calls.length > 0);
+  for (const call of calls) {
+    assert.deepEqual(call.secretsPresent, []);
+    assert.equal(call.noLazyFetch, '1');
+    assert.equal(call.allowedProtocols, '');
+    assert.equal(call.homePreserved, true);
+    assert.equal(call.xdgPreserved, true);
+  }
 });

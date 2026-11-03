@@ -1,8 +1,9 @@
 import type { Worklog } from '../useWorklog';
+import type { ConversationProvider } from '../types';
 import { Icon } from './Icon';
 
-const provider = (source: string) =>
-  source === 'codex' ? 'Codex' : 'Kiro CLI';
+const provider = (source: ConversationProvider) =>
+  source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : 'Kiro CLI';
 const projectLabel = (project: string) =>
   project === '.' ? '작업 폴더' : project;
 
@@ -28,7 +29,7 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           <Icon name="note" />
           AI 대화
         </h3>
-        <span className="subtle">Codex · Kiro CLI</span>
+        <span className="subtle">Codex · Kiro CLI · Claude Code</span>
       </div>
       <p className="field-help conversation-help">
         {state.selected.length

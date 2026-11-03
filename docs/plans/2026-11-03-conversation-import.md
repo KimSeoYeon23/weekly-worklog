@@ -1,6 +1,6 @@
 # Local Conversation Import Implementation Plan
 
-> Execute in this workspace; the project is not a Git repository. No worktree or commit is applicable.
+> Historical implementation plan (2026-11-03). Scope and constraints describe this stage of development. See the [README](../../README.md) for current behavior and setup.
 
 **Goal:** Read existing Codex and Kiro CLI conversations without manual export, let the user select and preview the exact text, and use that selection with commits/notes to generate readable daily drafts.
 
@@ -30,5 +30,5 @@
 ## Confirmed references and constraints
 
 - Codex supports official read APIs: https://learn.chatgpt.com/docs/app-server . This implementation reads supported local transcripts directly so it cannot resume threads or trigger session initialization. Internal formats can change and unsupported formats are reported.
-- Kiro CLI 2.37.1 is installed; local CLI transcripts contain Prompt/AssistantMessage records, text/thinking/toolUse content, and prompt timestamps. Official session-list JSON supports all workspaces. https://kiro.dev/docs/cli/chat/session-management/
+- The initial adapter targeted the Kiro CLI 2.37.1 local format: Prompt/AssistantMessage records, text/thinking/toolUse content, and prompt timestamps. Official session-list JSON supports all workspaces. https://kiro.dev/docs/cli/chat/session-management/
 - No cloud-only histories, Kiro IDE imports, scheduler, automatic Notion writes or cross-device sync in this change.

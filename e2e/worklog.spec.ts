@@ -587,6 +587,47 @@ test('local conversations require explicit preview and send only its reference w
   );
 });
 
+for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 }]) {
+  test(`Claude Code conversations support search, explicit preview and generation at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await setup(page, false, true);
+    const source = { ...conversationSources[0], source: 'claude', title: '오류 처리 논의', text: '사용자 11:00\nClaude 전용 대화 근거\n\nAI 응답(미검증) 11:01\n입력 조건 보완을 제안함.' };
+    let calls = 0;
+    await page.route('**/api/conversations', route => route.fulfill({ json: {
+      conversations: [{ id: 'c'.repeat(32), source: source.source, project: source.project, title: source.title,
+        dates: [source.date], messageCount: source.messageCount, characters: source.text.length, truncated: false }], warnings: [],
+    } }));
+    await page.route('**/api/conversations/preview', route => {
+      expect(route.request().postDataJSON().ids).toEqual(['c'.repeat(32)]);
+      return route.fulfill({ json: { previewId: 'f'.repeat(32), sources: [source], characters: source.text.length } });
+    });
+    await page.route('**/api/generate', route => {
+      calls++;
+      expect(route.request().postDataJSON()).toEqual({ start: '2026-11-02', end: '2026-11-06', commits: [], notes: {}, conversationPreviewId: 'f'.repeat(32) });
+      return route.fulfill({ json: { ...aiResult, entries: [{ date: source.date, markdown: '### 입력 처리 논의\n- 해결\n  - 입력 조건 보완을 제안함.\n- 참고\n  - Claude Code 대화 · api · 2026.11.02' }] } });
+    });
+    await page.goto('/');
+    await expect(page.locator('.conversation-section')).toContainText('Claude Code');
+    await page.getByRole('button', { name: '대화 불러오기', exact: true }).click();
+    await page.getByRole('searchbox', { name: 'AI 대화 검색' }).fill('Claude');
+    await page.getByRole('checkbox', { name: 'Claude Code · api · 오류 처리 논의', exact: true }).check();
+    await expect(page.locator('#ai-generate-button')).toBeDisabled();
+    await page.getByRole('button', { name: '선택한 대화 미리보기' }).click();
+    await expect(page.getByRole('region', { name: '전송할 대화 미리보기' })).toContainText('Claude Code · api');
+    expect(calls).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.locator('.conversation-section').screenshot({ path: `artifacts/claude-conversation-${viewport.width}.png` });
+    await page.locator('#ai-generate-button').click();
+    await expect(page.locator('#preview-content')).toContainText('Claude Code 대화');
+    expect(calls).toBe(1);
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('Claude 전용 대화 근거');
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('f'.repeat(32));
+    await page.reload();
+    await expect(page.getByRole('region', { name: '전송할 대화 미리보기' })).toHaveCount(0);
+    await expect(page.locator('#preview-content')).toContainText('Claude Code 대화');
+  });
+}
+
 test('conversation changes clear preview; mobile search and failed generation preserve the draft', async ({
   page,
 }) => {

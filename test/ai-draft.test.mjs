@@ -49,6 +49,57 @@ const completed = (tasks = [task], conversationIssues = []) => ({
   ],
 });
 
+test('redacts daily evidence before transmission and rendering without altering authoritative commit identities or note references', async () => {
+  const input = {
+    start: payload.start, end: payload.end,
+    commits: [{ ...payload.commits[0], repository: 'project/fixture@example.invalid', subject: 'Fix apiKey=fixture-subject-private' }],
+    notes: { [payload.start]: [
+      '이슈: 입력 오류', '해결:', '입력 처리 보완',
+      '-----BEGIN PRIVATE KEY-----', 'opaque-fixture-block', '-----END PRIVATE KEY-----',
+      '검증: 테스트 2개 통과', '검증: password=fixture-note-private',
+      '남은 작업: API_KEY=fixture-remaining-private', '연락: fixture@example.invalid',
+      `sk-proj-${'A'.repeat(48)}`,
+    ].join('\n') },
+  };
+  const original = structuredClone(input);
+  let sources;
+  let contextRead = false;
+  const result = await createDraftGenerator({
+    apiKey: 'fixture',
+    loadCommitContexts: async (commits) => {
+      assert.deepEqual(commits, original.commits);
+      contextRead = true;
+      return new Map([[`${commits[0].repository}\0${commits[0].hash}`, '입력 처리 변경\nAuthorization: fixture-context-private']]);
+    },
+    fetchImpl: async (_url, options) => {
+      assert(contextRead);
+      sources = JSON.parse(JSON.parse(options.body).input[1].content).sources;
+      const notes = sources.filter(source => source.type === 'note');
+      return Response.json(completed([{
+        date: input.start, title: '입력 처리 보완',
+        issueIds: notes.filter(source => source.hint === 'issueIds').map(source => source.id),
+        solutionIds: sources.filter(source => source.type === 'commit' || source.hint === 'solutionIds').map(source => source.id),
+        verificationIds: notes.filter(source => source.hint === 'verificationIds').map(source => source.id),
+        workDetails: [{ text: '입력 오류 처리를 보완함', sourceIds: ['c0'] }],
+      }]));
+    },
+  }).generate(input);
+  assert.deepEqual(input, original);
+  assert.doesNotMatch(JSON.stringify(sources), /fixture-(?:subject|note|remaining|context)-private|opaque-fixture-block|fixture@example\.invalid|sk-proj-A/);
+  assert.equal(sources[0].text, '[민감 정보 가능성이 있는 줄 제외]');
+  assert.equal(sources[0].repository, 'project/[이메일 제외]');
+  assert.match(sources[0].context, /입력 처리 변경/);
+  const notes = sources.filter(source => source.type === 'note');
+  assert.deepEqual(notes.map(source => source.line), [1, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.equal(notes.find(source => source.line === 8).hint, 'verificationIds');
+  assert.equal(notes.find(source => source.line === 9).remaining, true);
+  for (const line of [4, 5, 6]) assert.equal(notes.find(source => source.line === line).text, '[민감 정보 블록 제외]');
+  assert.doesNotMatch(JSON.stringify(result), /fixture-(?:subject|note|remaining|context)-private|opaque-fixture-block|fixture@example\.invalid|sk-proj-A/);
+  assert.match(result.entries[0].markdown, /테스트 2개 통과/);
+  assert.match(result.entries[0].markdown, /메모 2026\.11\.02 7행/);
+  assert.match(result.entries[0].markdown, /project\/\[이메일 제외\]/);
+});
+
 test('groups related repositories into a work unit with original source evidence only', async () => {
   let requestBody;
   const generator = createDraftGenerator({
@@ -859,4 +910,28 @@ test('expired or invalid conversation previews fail before any paid request', as
       (error) => error.status === 400,
     );
   assert.equal(calls, 0);
+});
+
+test('Claude Code frozen conversations are accepted and cited with their own provider label', async () => {
+  let calls = 0;
+  const generator = createDraftGenerator({
+    apiKey: 'fixture',
+    loadConversationSources: () => [{
+      source: 'claude', project: 'example-worker', title: '입력 처리 논의', date: payload.start,
+      text: '사용자: 빈 입력 처리를 검토하자.\nAI 응답(미검증): 오류 안내를 제안함.',
+    }],
+    fetchImpl: async (_url, options) => {
+      calls++;
+      const sources = JSON.parse(JSON.parse(options.body).input[1].content).sources;
+      assert.equal(sources[0].source, 'claude');
+      return Response.json(completed([{
+        ...task, issueIds: [], solutionIds: ['a0'], verificationIds: [],
+        workDetails: [{ text: '빈 입력의 오류 안내 방식을 논의함.', sourceIds: ['a0'] }],
+      }]));
+    },
+  });
+  const result = await generator.generate({ ...payload, commits: [], notes: {}, conversationPreviewId: 'c'.repeat(32) });
+  assert.equal(calls, 1);
+  assert.match(result.entries[0].markdown, /Claude Code 대화 · example-worker/);
+  assert.doesNotMatch(result.entries[0].markdown, /Kiro|^- 검증$/m);
 });

@@ -437,7 +437,8 @@ test('local conversation preview is protected, costs no model call and freezes r
   const root = await mkdtemp(join(tmpdir(), 'worklog-conversation-http-'));
   const codexRoot = join(root, 'source-codex');
   const kiroRoot = join(root, 'source-kiro');
-  await Promise.all([mkdir(codexRoot), mkdir(kiroRoot)]);
+  const claudeRoot = join(root, 'source-claude');
+  await Promise.all([mkdir(codexRoot), mkdir(kiroRoot), mkdir(claudeRoot)]);
   const file = join(codexRoot, 'conversation.jsonl');
   const raw = [
     { type: 'session_meta', payload: { cwd: root } },
@@ -466,6 +467,7 @@ test('local conversation preview is protected, costs no model call and freezes r
     conversationOptions: {
       codexRoot,
       kiroRoot,
+      claudeRoot,
       listKiroSessions: async () => [],
     },
     openaiApiKey: 'fixture-conversation-secret',
@@ -594,4 +596,118 @@ test('local conversation preview is protected, costs no model call and freezes r
     /- 이슈\n  - 빈 입력 처리 중 작업이 중단됨\.\n- 참고\n  - Codex 대화/,
   );
   assert.doesNotMatch(markdown, /이 프로젝트 꼼꼼히 파악해봐/);
+});
+
+test('Claude HTTP flow freezes local excerpts and generates with Claude Code references only after explicit preview', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'worklog-claude-http-'));
+  const claudeRoot = join(root, 'claude');
+  const project = join(claudeRoot, 'fixture-project');
+  const codexRoot = join(root, 'codex');
+  const kiroRoot = join(root, 'kiro');
+  await Promise.all([mkdir(project, { recursive: true }), mkdir(codexRoot), mkdir(kiroRoot)]);
+  const native = '11111111-1111-4111-8111-111111111111';
+  const file = join(project, native + '.jsonl');
+  const range = { start: '2026-11-02', end: '2026-11-06' };
+  const record = { type: 'user', cwd: root, sessionId: native, timestamp: '2026-11-02T02:00:00Z', message: { role: 'user', content: '빈 입력 처리 검토' } };
+  await writeFile(file, JSON.stringify(record) + '\n');
+  let calls = 0;
+  const server = createApp({ root,
+    conversationOptions: { claudeRoot, codexRoot, kiroRoot, listKiroSessions: async () => [] },
+    openaiApiKey: 'fixture-claude-source',
+    openaiFetch: async (_url, options) => {
+      calls++;
+      const sources = JSON.parse(JSON.parse(options.body).input[1].content).sources;
+      assert.equal(sources[0].source, 'claude');
+      assert.match(sources[0].evidence[0].text, /빈 입력 처리 검토/);
+      assert.doesNotMatch(JSON.stringify(sources), /changed-after-preview|fixture-claude-source/);
+      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+        conversationIssues: [], tasks: [{ date: range.start, title: '입력 처리 검토', issueIds: [], solutionIds: ['a0'], verificationIds: [], workDetails: [{ text: '빈 입력 처리 방안을 검토함.', sourceIds: ['a0'] }] }],
+      }) }] }] });
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const bootstrap = await fetch(origin + '/api/bootstrap');
+  const cookie = bootstrap.headers.get('set-cookie').split(';')[0];
+  const post = (path, body, headers = {}) => fetch(origin + path, {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  assert.equal((await post('/api/conversations', range, { cookie: '' })).status, 401);
+  assert.equal((await post('/api/conversations', range, { origin: 'https://evil.invalid' })).status, 403);
+  const listed = await (await post('/api/conversations', range)).json();
+  assert.equal(listed.conversations.length, 1);
+  assert.equal(listed.conversations[0].source, 'claude');
+  const preview = await (await post('/api/conversations/preview', { ...range, ids: [listed.conversations[0].id] })).json();
+  assert.equal(calls, 0);
+  assert.doesNotMatch(JSON.stringify(preview), /11111111-1111|fixture-project/);
+  await writeFile(file, JSON.stringify({ ...record, message: { role: 'user', content: 'changed-after-preview' } }) + '\n');
+  const response = await post('/api/generate', { ...range, commits: [], notes: {}, conversationPreviewId: preview.previewId });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.match(result.entries[0].markdown, /Claude Code 대화/);
+  assert.doesNotMatch(result.entries[0].markdown, /^- 검증$/m);
+  assert.equal(calls, 1);
+});
+
+test('daily and weekly HTTP generation redact source fields after authorization and authoritative Git validation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'worklog-outbound-redaction-'));
+  const repository = 'fixture@example.invalid';
+  const repo = join(root, repository);
+  await mkdir(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe', env: {
+    ...process.env, GIT_AUTHOR_DATE: '2026-11-02T10:00:00+09:00', GIT_COMMITTER_DATE: '2026-11-02T10:00:00+09:00',
+  } }).toString().trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  await writeFile(join(repo, 'worker.ts'), 'export const retryCount = 3;');
+  git('add', '.');
+  git('commit', '-qm', 'Fix password=fixture-subject-private');
+  const requests = [];
+  const server = createApp({ root, openaiApiKey: 'fixture', openaiFetch: async (_url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push(JSON.parse(body.input[1].content).sources);
+    const value = body.text.format.name === 'weekly_summary'
+      ? { work: [{ text: '입력 처리를 보완함', sourceIds: ['d0'] }], results: [], remaining: [] }
+      : { tasks: [{ date: '2026-11-02', title: '입력 처리 보완', issueIds: [], solutionIds: ['c0', 'n0', 'n1'], verificationIds: [], workDetails: [{ text: '입력 처리를 보완함', sourceIds: ['c0'] }] }], conversationIssues: [] };
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(value) }] }] });
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const boot = await fetch(origin + '/api/bootstrap');
+  const cookie = boot.headers.get('set-cookie').split(';')[0];
+  const range = { start: '2026-11-02', end: '2026-11-06' };
+  const post = (path, body, headers = {}) => fetch(origin + path, {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const collected = await post('/api/collect', { ...range, repositories: [repository] });
+  assert.equal(collected.status, 200);
+  const { commits } = await collected.json();
+  const daily = { ...range, commits, notes: { [range.start]: '입력 처리 확인\nAPI_KEY=fixture-note-private' } };
+  const weekly = { ...range, entries: [{ date: range.start, markdown: '입력 처리 확인\npassword=fixture-summary-private' }] };
+  for (const [path, body] of [['/api/generate', daily], ['/api/summarize', weekly]]) {
+    assert.equal((await post(path, body, { cookie: '' })).status, 401);
+    assert.equal((await post(path, body, { origin: 'https://evil.invalid' })).status, 403);
+  }
+  assert.equal(requests.length, 0);
+  for (const [path, body] of [['/api/generate', daily], ['/api/summarize', weekly]]) {
+    const response = await post(path, body);
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(JSON.stringify(await response.json()), /fixture-(?:subject|note|summary)-private|fixture@example\.invalid/);
+  }
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(requests), /fixture-(?:subject|note|summary)-private|fixture@example\.invalid/);
+  assert.match(JSON.stringify(requests), /입력 처리 확인/);
+  assert.match(daily.commits[0].subject, /fixture-subject-private/);
+  assert.match(daily.notes[range.start], /fixture-note-private/);
+  assert.match(weekly.entries[0].markdown, /fixture-summary-private/);
 });

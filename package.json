@@ -1,0 +1,29 @@
+{
+  "name": "weekly-worklog",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.10.0"
+  },
+  "scripts": {
+    "start": "npm run build && node --env-file=.env server.mjs",
+    "dev": "node --watch --env-file=.env dev.mjs",
+    "build": "npm run typecheck && node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:ui": "npm run build && playwright test",
+    "check": "npm run typecheck && node --check server.mjs && node --check lib/git.mjs && node --check lib/conversations.mjs && node --check lib/redact.mjs && node --check lib/notion.mjs && node --check lib/ai-draft.mjs && node --check lib/weekly-summary.mjs && node --check public/core.mjs && node --check build.mjs && node --check dev.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

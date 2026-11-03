@@ -1,0 +1,657 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  weekRange,
+  kstDate,
+  validateRange,
+  generateEntries,
+  markdownBlocks,
+  readDraft,
+  writeDraft,
+  toMarkdown,
+} from '../public/core.mjs';
+import {
+  api,
+  errorMessage,
+  parseBootstrap,
+  parseCollection,
+  parseDraft,
+  parseGeneratedDraft,
+  parseGeneratedSummary,
+  parseStoredSummary,
+  parsePageResponse,
+  parsePublication,
+  parseConversations,
+  parseConversationPreview,
+  parseNotionEntries,
+} from './data';
+import type { Draft, Model, Range, WeeklySummary } from './types';
+
+const unsavedDrafts = new Map<string, string>();
+let browserStorage: Storage | undefined;
+try {
+  browserStorage = window.localStorage;
+} catch {
+  /* Keep the in-memory fallback when browser storage is blocked. */
+}
+const key = (range: Range) => `weekly-worklog:v1:${range.start}:${range.end}`;
+const summaryKey = (range: Range) =>
+  `weekly-worklog:summary:v1:${range.start}:${range.end}`;
+const initialNoteDate = (range: Range) =>
+  validateRange(range.start, range.end).includes(kstDate())
+    ? kstDate()
+    : range.start;
+const emptyConversations = () => ({
+  conversations: [],
+  conversationIds: [],
+  conversationPreview: null,
+  conversationWarnings: [],
+  conversationStatus: '',
+  conversationQuery: '',
+});
+
+function restore(range: Range, selected: string[]) {
+  let draft: Draft = {
+    selected,
+    commits: [],
+    notes: {},
+    entries: [],
+    edited: false,
+  };
+  let saveStatus = '이 브라우저에 임시 저장';
+  let message = '';
+  let summary: WeeklySummary | null = null;
+  try {
+    const raw = readDraft(browserStorage, unsavedDrafts, key(range));
+    if (raw) {
+      draft = parseDraft(raw, range);
+      saveStatus = unsavedDrafts.has(key(range))
+        ? '임시 저장 실패 · 현재 탭에만 보관 중'
+        : '이 브라우저에서 저장한 기록을 불러왔어요';
+    }
+  } catch {
+    message =
+      '이 기간의 임시 저장 기록을 읽지 못했어요. 기존 저장값은 덮어쓰지 않았습니다.';
+  }
+  try {
+    const raw = readDraft(browserStorage, unsavedDrafts, summaryKey(range));
+    if (raw) summary = parseStoredSummary(raw, range);
+    if (unsavedDrafts.has(summaryKey(range)))
+      saveStatus = '임시 저장 실패 · 현재 탭에만 보관 중';
+  } catch {
+    message = [
+      message,
+      '이 기간의 주간 요약을 읽지 못했어요. 기존 저장값은 덮어쓰지 않았습니다.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+  return {
+    ...draft,
+    summary,
+    saveStatus,
+    message,
+    messageError: Boolean(message),
+  };
+}
+
+export function useWorklog() {
+  const [state, setState] = useState<Model>(() => {
+    const range = weekRange();
+    return {
+      ...range,
+      ...restore(range, []),
+      ...emptyConversations(),
+      repositories: [],
+      repositoryWarnings: [],
+      serverReady: false,
+      serverStatus: '로컬 서버 연결 중',
+      rootLabel: '불러오는 중',
+      configured: false,
+      aiConfigured: false,
+      page: null,
+      busy: '',
+      tab: 'preview',
+      query: '',
+      noteDate: initialNoteDate(range),
+      collectionStatus: '',
+      collectionDiagnostics: [],
+      connectionMessage: '',
+    };
+  });
+  const current = useRef(state);
+
+  function patch(changes: Partial<Model>) {
+    const next = { ...current.current, ...changes };
+    current.current = next;
+    setState(next);
+  }
+
+  function notify(message: string, messageError = false) {
+    patch({ message, messageError });
+  }
+
+  function updateDraft(changes: Partial<Draft>, extra: Partial<Model> = {}) {
+    const next = { ...current.current, ...changes, ...extra };
+    const data: Draft = {
+      selected: next.selected,
+      commits: next.commits,
+      notes: next.notes,
+      entries: next.entries,
+      edited: next.edited,
+    };
+    const stored = writeDraft(
+      browserStorage,
+      unsavedDrafts,
+      key(next),
+      JSON.stringify(data),
+    );
+    patchStored(next, stored);
+  }
+
+  function patchStored(next: Model, stored: boolean) {
+    const time = new Intl.DateTimeFormat('ko-KR', {
+      timeZone: 'Asia/Seoul',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+    patch({
+      ...next,
+      saveStatus:
+        stored && !unsavedDrafts.size
+          ? `${time} 이 브라우저에 임시 저장`
+          : '임시 저장 불가 · 복사해 보관해주세요',
+      ...(!stored || unsavedDrafts.size
+        ? {
+            message:
+              '브라우저 임시 저장을 사용할 수 없어요. 페이지를 닫기 전 초안과 주간 요약을 복사해 따로 보관해주세요.',
+            messageError: true,
+          }
+        : {}),
+    });
+  }
+
+  function updateSummary(summary: WeeklySummary, extra: Partial<Model> = {}) {
+    const next = { ...current.current, summary, ...extra };
+    const stored = writeDraft(
+      browserStorage,
+      unsavedDrafts,
+      summaryKey(next),
+      JSON.stringify(summary),
+    );
+    patchStored(next, stored);
+  }
+
+  async function loadServer() {
+    const data = parseBootstrap(await api('/api/bootstrap'));
+    patch({
+      repositories: data.repositories,
+      repositoryWarnings: data.repositoryWarnings,
+      serverReady: true,
+      configured: data.notionConfigured,
+      aiConfigured: data.aiConfigured,
+      rootLabel: data.rootLabel,
+      serverStatus: '로컬에서 실행 중',
+      selected: current.current.selected
+        .filter((id) => data.repositories.some((repo) => repo.id === id))
+        .slice(0, 20),
+    });
+  }
+
+  useEffect(() => {
+    let active = true;
+    void loadServer().catch((error: unknown) => {
+      if (active)
+        patch({
+          serverStatus: '서버 연결 필요',
+          rootLabel: '연결 필요',
+          message: errorMessage(error),
+          messageError: true,
+        });
+    });
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!unsavedDrafts.size) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      active = false;
+      window.removeEventListener('beforeunload', beforeUnload);
+    };
+  }, []);
+
+  function changeRange(start: string, end: string) {
+    if (current.current.busy) return;
+    try {
+      validateRange(start, end);
+    } catch (error) {
+      notify(errorMessage(error), true);
+      return;
+    }
+    const previous = current.current;
+    const restored = restore({ start, end }, previous.selected);
+    if (previous.serverReady)
+      restored.selected = restored.selected.filter((id) =>
+        previous.repositories.some((repo) => repo.id === id),
+      );
+    patch({
+      ...restored,
+      ...emptyConversations(),
+      start,
+      end,
+      page: null,
+      noteDate: initialNoteDate({ start, end }),
+      collectionStatus: restored.commits.length
+        ? '저장해둔 커밋 기록을 불러왔어요.'
+        : '',
+      collectionDiagnostics: [],
+    });
+  }
+
+  function selectRepositories(selected: string[]) {
+    if (current.current.busy) return;
+    if (selected.length > 20) {
+      notify(
+        '한 번에 저장소를 20개까지 선택할 수 있어요. 검색으로 범위를 줄여주세요.',
+        true,
+      );
+      return;
+    }
+    updateDraft(
+      { selected, commits: [] },
+      {
+        ...emptyConversations(),
+        collectionStatus: selected.length
+          ? '저장소를 선택했어요. 커밋을 불러와주세요.'
+          : '',
+        collectionDiagnostics: [],
+      },
+    );
+  }
+
+  async function collect() {
+    if (current.current.busy) return;
+    const source = current.current;
+    patch({
+      busy: 'collect',
+      message: '',
+      messageError: false,
+      collectionDiagnostics: [],
+    });
+    try {
+      const result = parseCollection(
+        await api('/api/collect', {
+          repositories: source.selected,
+          start: source.start,
+          end: source.end,
+        }),
+        source,
+      );
+      updateDraft(
+        { commits: result.commits },
+        {
+          collectionStatus: result.commits.length
+            ? `${result.commits.length}개 커밋을 불러왔어요. 초안에 반영할 준비가 됐어요.`
+            : '수집된 커밋이 없어요. 아래 저장소별 결과를 확인해주세요.',
+          collectionDiagnostics: result.diagnostics,
+          ...(result.warnings.length
+            ? {
+                message: `일부 경로를 탐색하거나 저장소 기록을 가져오지 못했어요.\n${result.warnings.join('\n')}`,
+                messageError: true,
+              }
+            : {}),
+        },
+      );
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  function generate() {
+    const source = current.current;
+    if (source.busy) return;
+    if (
+      source.entries.length &&
+      !window.confirm(
+        '현재 초안을 커밋과 메모로 다시 만들까요? 초안에서 직접 편집한 내용은 교체됩니다.',
+      )
+    )
+      return;
+    try {
+      const entries = generateEntries(source.commits, source.notes);
+      for (const entry of entries) markdownBlocks(entry.markdown);
+      updateDraft(
+        { entries, edited: false },
+        {
+          tab: 'preview',
+          message: `${entries.length}일의 초안을 만들었어요. 내용을 확인하고 Markdown 편집에서 다듬어주세요.`,
+          messageError: false,
+        },
+      );
+      if (window.matchMedia('(max-width:800px)').matches)
+        document.getElementById('draft-title')?.scrollIntoView({
+          behavior: window.matchMedia('(prefers-reduced-motion:reduce)').matches
+            ? 'auto'
+            : 'smooth',
+          block: 'start',
+        });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    }
+  }
+
+  async function generateAI() {
+    const source = current.current;
+    if (source.busy) return;
+    if (source.conversationIds.length && !source.conversationPreview) {
+      notify('선택한 대화의 미리보기를 먼저 확인해주세요.', true);
+      return;
+    }
+    if (
+      source.entries.length &&
+      !window.confirm(
+        '현재 초안을 AI로 다시 정리할까요? 초안에서 직접 편집한 내용은 교체됩니다.',
+      )
+    )
+      return;
+    patch({ busy: 'generate', message: '', messageError: false });
+    try {
+      const result = parseGeneratedDraft(
+        await api('/api/generate', {
+          start: source.start,
+          end: source.end,
+          commits: source.commits,
+          notes: source.notes,
+          ...(source.conversationPreview
+            ? { conversationPreviewId: source.conversationPreview.previewId }
+            : {}),
+        }),
+        source,
+      );
+      for (const entry of result.entries) markdownBlocks(entry.markdown);
+      updateDraft(
+        { entries: result.entries, edited: false },
+        {
+          tab: 'preview',
+          message: `${result.taskCount}개 업무로 AI 초안을 정리했어요. 제목과 근거를 확인하고 내용을 다듬어주세요.`,
+          messageError: false,
+        },
+      );
+      if (window.matchMedia('(max-width:800px)').matches)
+        document.getElementById('draft-title')?.scrollIntoView({
+          behavior: window.matchMedia('(prefers-reduced-motion:reduce)').matches
+            ? 'auto'
+            : 'smooth',
+          block: 'start',
+        });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  async function importNotion() {
+    const source = current.current;
+    if (source.busy) return;
+    if (source.entries.some((entry) => entry.markdown.trim()) &&
+      !window.confirm('현재 날짜별 초안을 노션 기록으로 바꿀까요? 직접 편집한 초안은 교체됩니다. 커밋·메모와 주간 요약은 유지됩니다.'))
+      return;
+    patch({ busy: 'importNotion', message: '', messageError: false });
+    try {
+      const query = new URLSearchParams({ start: source.start, end: source.end });
+      const result = parseNotionEntries(await api(`/api/notion/entries?${query}`), source);
+      for (const entry of result.entries) markdownBlocks(entry.markdown);
+      updateDraft({ entries: result.entries, edited: false }, {
+        page: result.page,
+        tab: 'preview',
+        message: `${result.entries.length}일의 노션 기록을 불러왔어요. 내용을 확인한 뒤 주간 요약 만들기를 눌러주세요.${result.warnings.length ? `\n${result.warnings.join('\n')}` : ''}`,
+        messageError: false,
+      });
+      document.getElementById('draft-title')?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  async function summarize() {
+    const source = current.current;
+    if (source.busy) return;
+    if (
+      source.summary &&
+      !window.confirm(
+        '주간 요약을 다시 만들까요? 요약에서 직접 편집한 내용은 교체됩니다.',
+      )
+    )
+      return;
+    patch({ busy: 'summarize', message: '', messageError: false });
+    try {
+      const sourceEntries = source.entries
+        .filter((entry) => entry.markdown.trim())
+        .map(({ date, markdown }) => ({ date, markdown }));
+      const result = parseGeneratedSummary(
+        await api('/api/summarize', {
+          start: source.start,
+          end: source.end,
+          entries: sourceEntries,
+        }),
+      );
+      markdownBlocks(result.markdown);
+      updateSummary(
+        { markdown: result.markdown, sourceEntries },
+        {
+          message:
+            '주간 업무 요약을 만들었어요. 원문과 비교해 확인된 결과와 남은 일을 검토해주세요.',
+          messageError: false,
+        },
+      );
+      document.getElementById('summary-title')?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion:reduce)').matches
+          ? 'auto'
+          : 'smooth',
+        block: 'start',
+      });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  async function loadConversations() {
+    if (current.current.busy) return;
+    const source = current.current;
+    patch({
+      ...emptyConversations(),
+      busy: 'conversations',
+      conversationStatus: '로컬 대화 기록을 확인하고 있어요…',
+    });
+    try {
+      const result = parseConversations(
+        await api('/api/conversations', {
+          start: source.start,
+          end: source.end,
+          repositories: source.selected,
+        }),
+        source,
+      );
+      patch({
+        conversations: result.conversations,
+        conversationWarnings: result.warnings,
+        conversationStatus: result.conversations.length
+          ? `${result.conversations.length}개 대화를 찾았어요. 가져올 대화를 선택해주세요.`
+          : '이 기간·작업 폴더에서 가져올 대화를 찾지 못했어요. 기간과 저장소를 확인해주세요.',
+      });
+    } catch (error) {
+      patch({ conversationStatus: errorMessage(error) });
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  function selectConversations(ids: string[]) {
+    if (current.current.busy) return;
+    if (ids.length > 5) {
+      notify('대화는 한 번에 5개까지 선택할 수 있어요.', true);
+      return;
+    }
+    patch({
+      conversationIds: ids,
+      conversationPreview: null,
+      conversationStatus: ids.length
+        ? `${ids.length}개 대화를 선택했어요. 전송할 내용을 미리 확인해주세요.`
+        : '가져올 대화를 선택해주세요.',
+    });
+  }
+
+  async function previewConversations() {
+    if (current.current.busy) return;
+    const source = current.current;
+    patch({
+      busy: 'previewConversations',
+      conversationPreview: null,
+      conversationStatus: '선택한 대화를 미리보기로 준비하고 있어요…',
+    });
+    try {
+      const preview = parseConversationPreview(
+        await api('/api/conversations/preview', {
+          start: source.start,
+          end: source.end,
+          ids: source.conversationIds,
+        }),
+        source,
+      );
+      patch({
+        conversationPreview: preview,
+        conversationStatus: `${preview.characters.toLocaleString()}자의 대화 자료를 준비했어요. 아래 내용을 확인한 뒤 AI 초안을 만들어주세요.`,
+      });
+    } catch (error) {
+      patch({ conversationStatus: errorMessage(error) });
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  async function copyText(text: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(message);
+    } catch {
+      notify(
+        '클립보드에 접근하지 못했어요. Markdown 편집창에서 직접 복사해주세요.',
+        true,
+      );
+    }
+  }
+
+  function download() {
+    const source = current.current;
+    const url = URL.createObjectURL(
+      new Blob([toMarkdown(source.entries)], {
+        type: 'text/markdown;charset=utf-8',
+      }),
+    );
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `업무일지_${source.start}_${source.end}.md`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function checkNotion() {
+    if (current.current.busy) return;
+    patch({
+      busy: 'connect',
+      connectionMessage: '연결과 주차 페이지를 확인하고 있어요…',
+    });
+    try {
+      await loadServer();
+      if (!current.current.configured)
+        throw new Error(
+          '.env의 NOTION_TOKEN을 설정하고 서버를 재시작한 뒤 다시 확인해주세요.',
+        );
+      const range = current.current;
+      const page = parsePageResponse(
+        await api(`/api/notion?start=${range.start}&end=${range.end}`),
+      );
+      patch({
+        page,
+        connectionMessage: `연결됐어요. ${page.title} 페이지에 반영할 수 있어요.`,
+      });
+    } catch (error) {
+      patch({ connectionMessage: errorMessage(error) });
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  async function publish() {
+    if (current.current.busy) return;
+    const source = current.current;
+    patch({ busy: 'publish', message: '', messageError: false });
+    try {
+      const result = parsePublication(
+        await api('/api/publish', {
+          start: source.start,
+          end: source.end,
+          entries: source.entries.filter((entry) => entry.markdown.trim()),
+        }),
+        source,
+      );
+      const summary = `${result.published.length}일 반영 · 동일 내용 ${result.skipped.length}일 건너뜀`;
+      patch({
+        page: result.page,
+        message: result.complete
+          ? `${summary}. 노션에서 확인할 수 있어요.`
+          : `${summary}.\n${result.failed} 반영을 확인하지 못했어요. ${result.error}`,
+        messageError: !result.complete,
+      });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  return {
+    state,
+    patch,
+    updateDraft,
+    changeRange,
+    selectRepositories,
+    collect,
+    generate,
+    generateAI,
+    loadConversations,
+    selectConversations,
+    previewConversations,
+    summarize,
+    importNotion,
+    updateSummary,
+    copy: () =>
+      copyText(
+        toMarkdown(current.current.entries),
+        '업무일지 Markdown을 복사했어요.',
+      ),
+    copySummary: () =>
+      copyText(
+        current.current.summary?.markdown ?? '',
+        '주간 요약 Markdown을 복사했어요.',
+      ),
+    download,
+    checkNotion,
+    publish,
+  };
+}
+
+export type Worklog = ReturnType<typeof useWorklog>;

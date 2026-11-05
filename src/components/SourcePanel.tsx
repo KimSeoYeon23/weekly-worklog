@@ -54,6 +54,7 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
   const hasAiSource = hasSource || Boolean(state.conversationPreview);
   const inputLocked =
     state.busy === 'publish' ||
+    state.busy === 'previewPublish' ||
     state.busy === 'generate' ||
     state.busy === 'summarize' ||
     state.busy === 'importNotion';

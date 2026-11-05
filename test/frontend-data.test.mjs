@@ -16,6 +16,7 @@ const {
   parseCollection,
   parsePageResponse,
   parsePublication,
+  parsePublicationPreview,
   parseGeneratedDraft,
   parseGeneratedSummary,
   parseStoredSummary,
@@ -96,6 +97,25 @@ test('AI draft responses require valid dates, complete entries and bounded task 
   ]) {
     assert.throws(() => parseGeneratedDraft({ ...result, ...change }, range));
   }
+});
+
+test('publication previews validate selectable statuses, matches, dates and bounded opaque references', () => {
+  const old = { id: 'a'.repeat(32), date: range.start, title: '기존 업무', markdown: '### 기존 업무\n- 기존 내용' };
+  const candidate = { id: 'b'.repeat(32), date: range.start, title: '수정 업무', markdown: '### 수정 업무\n- 변경 내용', status: 'changed', matches: [old.id] };
+  const plan = { previewId: 'c'.repeat(32), page, items: [candidate], existing: [old], warnings: [] };
+  assert.deepEqual(parsePublicationPreview(plan, range), plan);
+  for (const change of [
+    { previewId: '../invalid' }, { items: [] }, { items: [candidate, candidate] },
+    { items: [{ ...candidate, status: 'unknown' }] },
+    { items: [{ ...candidate, matches: ['d'.repeat(32)] }] },
+    { items: [{ ...candidate, matches: [old.id, old.id] }] },
+    { items: [{ ...candidate, status: 'new' }] },
+    { items: [{ ...candidate, status: 'unchanged', matches: [] }] },
+    { items: [{ ...candidate, date: '2026-11-09' }] },
+    { existing: [{ ...old, date: '2026-11-03' }] },
+    { page: { ...page, url: 'https://evil.invalid/' } },
+    { warnings: ['x'.repeat(1001)] },
+  ]) assert.throws(() => parsePublicationPreview({ ...plan, ...change }, range));
 });
 
 test('typed API boundary rejects malformed collections and untrusted Notion URLs', () => {
@@ -273,6 +293,23 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
     assert.deepEqual(parseConversationPreview({ ...preview, sources }, range).sources, sources);
   }
   assert.deepEqual(parseConversationPreview(preview, range), preview);
+  const week = { start: range.start, end: '2026-11-08' };
+  const sources = Array.from({ length: 140 }, (_, index) => ({
+    ...source, text: `대화 ${index}`, date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
+  }));
+  const expanded = { ...preview, sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) };
+  assert.equal(parseConversationPreview(expanded, week).sources.length, 140);
+  assert.throws(() => parseConversationPreview({ ...expanded, sources: [...sources, source], characters: expanded.characters + source.text.length }, week));
+  const largerSources = Array.from({ length: 14 }, (_, index) => ({
+    ...source, text: '가'.repeat(index < 10 ? 4286 : 4285),
+    date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
+  }));
+  const largerPreview = { ...preview, sources: largerSources, characters: 60000 };
+  assert.equal(parseConversationPreview(largerPreview, week).characters, 60000);
+  assert.throws(() => parseConversationPreview({ ...largerPreview,
+    characters: 60001,
+    sources: largerSources.map((item, index) => index === 0 ? { ...item, text: item.text + '가' } : item),
+  }, week));
   for (const change of [
     { id: '../file' },
     { source: 'other' },
@@ -289,7 +326,7 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
   for (const change of [
     { previewId: 'bad' },
     { sources: [] },
-    { characters: 30001 },
+    { characters: 60001 },
     { sources: [{ ...source, date: '2026-11-09' }] },
     { sources: [{ ...source, text: 'x'.repeat(6001) }] },
   ])

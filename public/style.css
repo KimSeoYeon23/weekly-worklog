@@ -1287,6 +1287,60 @@ dialog::backdrop {
   justify-content: space-between;
   margin-bottom: 17px;
 }
+.generation-dialog {
+  width: min(400px, calc(100vw - 32px));
+  padding: 32px 24px;
+  text-align: center;
+}
+.generation-dialog h2 {
+  font-size: 19px;
+}
+.generation-dialog > p {
+  margin: 12px 0 0;
+  color: var(--muted);
+}
+.generation-spinner {
+  display: block;
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 24px;
+  border: 3px solid var(--line);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: generation-spin 0.9s linear infinite;
+}
+body:has(#generation-dialog[open]) {
+  overflow: hidden;
+}
+body:has(#publication-dialog[open]) {
+  overflow: hidden;
+}
+.publication-dialog {
+  width: min(840px, calc(100vw - 32px));
+}
+.publication-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.publication-counts strong { color: var(--blue); }
+.publication-item {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.publication-choice { display: flex; align-items: flex-start; gap: 12px; }
+.publication-choice input { margin-top: 4px; accent-color: var(--blue); }
+.publication-choice small { display: block; margin-bottom: 6px; color: var(--muted); }
+.publication-choice strong { display: block; overflow-wrap: anywhere; }
+.publication-comparison { margin: 12px 0 0 25px; font-size: 12px; }
+.publication-comparison summary { cursor: pointer; color: var(--blue); }
+.publication-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 16px; }
+.publication-columns h3 { margin: 16px 0 8px; font-size: 12px; }
+.publication-columns pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.8; padding: 12px; background: #f7f7f8; }
+.publication-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 20px; }
+@keyframes generation-spin {
+  to { transform: rotate(360deg); }
+}
 .dialog-heading h2 {
   font-size: 19px;
 }
@@ -1661,6 +1715,9 @@ dialog > p {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .generation-spinner {
+    animation: none;
+  }
   * {
     transition: none !important;
     scroll-behavior: auto !important;

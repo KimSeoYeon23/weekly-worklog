@@ -1,3 +1,7 @@
+export const MAX_CONVERSATIONS = 20;
+export const MAX_CONVERSATION_SOURCES = MAX_CONVERSATIONS * 7;
+export const MAX_CONVERSATION_CHARACTERS = 60000;
+
 export function shiftDate(date, days) {
   const value = new Date(`${date}T12:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);

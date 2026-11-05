@@ -1,6 +1,7 @@
 import type { Worklog } from '../useWorklog';
 import type { ConversationProvider } from '../types';
 import { Icon } from './Icon';
+import { MAX_CONVERSATIONS } from '../../public/core.mjs';
 
 const provider = (source: ConversationProvider) =>
   source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : 'Kiro CLI';
@@ -106,7 +107,7 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
             )}
           </div>
           <div className="conversation-selection">
-            <span>{state.conversationIds.length} / 5개 선택</span>
+            <span>{state.conversationIds.length} / {MAX_CONVERSATIONS}개 선택</span>
             <button
               type="button"
               className="text-button"

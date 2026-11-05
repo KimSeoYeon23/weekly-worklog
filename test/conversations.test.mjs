@@ -330,6 +330,36 @@ test('excludes Markdown fence variants and keeps legacy final messages without p
   assert.doesNotMatch(text, /private/);
 });
 
+test('preview accepts twenty sessions across seven days but rejects twenty-one and oversized excerpts', async (t) => {
+  const f = await fixture(t);
+  const week = { start: range.start, end: '2026-11-08' };
+  for (let index = 0; index < 21; index++)
+    await writeFile(join(f.codexRoot, `selection-${index}.jsonl`), [
+      { type: 'session_meta', payload: { cwd: f.root } },
+      ...Array.from({ length: 7 }, (_, day) =>
+        codexMessage('user', `선택 한도 ${index} 날짜 ${day}`, `2026-11-${String(day + 2).padStart(2, '0')}T02:00:00Z`)),
+    ].map(line).join(''));
+  const store = createConversationStore(f);
+  const listed = await store.list(week);
+  const ids = listed.conversations.filter(item => item.title.startsWith('선택 한도')).map(item => item.id);
+  assert.equal(ids.length, 21);
+  const preview = store.preview({ ...week, ids: ids.slice(0, 20) });
+  assert.equal(preview.sources.length, 140);
+  assert.deepEqual(store.getSources(preview.previewId, week), preview.sources);
+  assert.throws(() => store.preview({ ...week, ids }), /1~20개/);
+  for (let index = 0; index < 11; index++)
+    await writeFile(join(f.codexRoot, `selection-${index}.jsonl`), [
+      { type: 'session_meta', payload: { cwd: f.root } },
+      ...Array.from({ length: 5 }, (_, message) => codexMessage('user', `긴 대화 ${index} ${message} ` + '가'.repeat(1400))),
+    ].map(line).join(''));
+  const large = await store.list(week);
+  const largeIds = large.conversations.filter(item => item.title.startsWith('긴 대화')).map(item => item.id);
+  assert.equal(largeIds.length, 11);
+  const largerPreview = store.preview({ ...week, ids: largeIds.slice(0, 6) });
+  assert(largerPreview.characters > 30000 && largerPreview.characters <= 60000);
+  assert.throws(() => store.preview({ ...week, ids: largeIds }), /60,000자/);
+});
+
 test('preview freezes exact data, expires, and cannot be replaced with paths or native IDs', async (t) => {
   const f = await fixture(t);
   let time = Date.now();

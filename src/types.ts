@@ -115,6 +115,17 @@ export interface Publication {
   failed?: string;
   error?: string;
 }
+export interface PublicationTask extends Entry {
+  id: string;
+  title: string;
+}
+export interface PublicationPreview {
+  previewId: string;
+  page: NotionPage;
+  items: (PublicationTask & { status: 'new' | 'changed' | 'unchanged'; matches: string[] })[];
+  existing: PublicationTask[];
+  warnings: string[];
+}
 export type View = 'preview' | 'markdown';
 export interface Model extends Range, Draft {
   repositories: Repository[];
@@ -125,11 +136,14 @@ export interface Model extends Range, Draft {
   configured: boolean;
   aiConfigured: boolean;
   page: NotionPage | null;
+  publicationPreview: PublicationPreview | null;
+  publicationSelected: string[];
   busy:
     | ''
     | 'collect'
     | 'connect'
     | 'publish'
+    | 'previewPublish'
     | 'generate'
     | 'summarize'
     | 'importNotion'

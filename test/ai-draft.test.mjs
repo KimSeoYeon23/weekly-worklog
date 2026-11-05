@@ -32,7 +32,30 @@ const task = {
   solutionIds: ['c0', 'c1', 'n1'],
   verificationIds: ['n2'],
   workDetails: [],
+  remainingDetails: [],
 };
+// Keep rendering fixtures readable while emitting the provider's grouped solution contract.
+function providerTask(task) {
+  const { solutionIds, workDetails, ...fields } = task;
+  const solutions = [];
+  for (const { text, sourceIds, ...extra } of workDetails) {
+    let group = solutions.find(group => JSON.stringify(group.sourceIds) === JSON.stringify(sourceIds));
+    if (!group) {
+      group = { sourceIds, workDetails: [], remainingDetails: [], ...extra };
+      solutions.push(group);
+    }
+    group.workDetails.push(text);
+  }
+  const assigned = solutions.flatMap(group => group.sourceIds);
+  for (const id of solutionIds) {
+    if (assigned.includes(id)) { assigned.splice(assigned.indexOf(id), 1); continue; }
+    const pending = fields.remainingDetails.filter(detail =>
+      Object.keys(detail).length === 2 && detail.sourceIds.length === 1 && detail.sourceIds[0] === id);
+    solutions.push({ sourceIds: [id], workDetails: [], remainingDetails: pending.map(detail => detail.text) });
+    fields.remainingDetails = fields.remainingDetails.filter(detail => !pending.includes(detail));
+  }
+  return { ...fields, solutions };
+}
 const completed = (tasks = [task], conversationIssues = []) => ({
   status: 'completed',
   output: [
@@ -42,11 +65,68 @@ const completed = (tasks = [task], conversationIssues = []) => ({
       content: [
         {
           type: 'output_text',
-          text: JSON.stringify({ tasks, conversationIssues }),
+          text: JSON.stringify({ tasks: tasks.map(providerTask), conversationIssues }),
         },
       ],
     },
   ],
+});
+
+test('solution groups bind conversation evidence to its description in a single provider field', async () => {
+  let calls = 0;
+  const run = solutions => createDraftGenerator({ apiKey: 'fixture',
+    loadConversationSources: () => [{ source: 'kiro', project: 'project', date: payload.start,
+      title: '입력 처리 논의', text: '사용자: 빈 입력 검사 방안을 검토했고 외부 확인은 남음.' }],
+    fetchImpl: async (_url, options) => {
+      calls++;
+      const format = JSON.parse(options.body).text.format.schema;
+      for (const variant of format.properties.tasks.items.anyOf) {
+        assert(!Object.hasOwn(variant.properties, 'solutionIds'));
+        assert(!Object.hasOwn(variant.properties, 'workDetails'));
+        assert(variant.required.includes('solutions'));
+      }
+      assert(format.$defs.solution.anyOf.every(variant =>
+        variant.properties.workDetails.minItems === 1 || variant.properties.remainingDetails.minItems === 1));
+      const response = completed();
+      response.output[1].content[0].text = JSON.stringify({ conversationIssues: [], tasks: [{
+        date: payload.start, title: '입력 처리 논의', issueIds: [], verificationIds: [], remainingDetails: [], solutions,
+      }] });
+      return Response.json(response);
+    },
+  }).generate({ ...payload, commits: [], notes: {}, conversationPreviewId: 'e'.repeat(32) });
+  const result = await run([{ sourceIds: ['a0'], workDetails: ['빈 입력을 구분하는 검사 방안을 검토함.'], remainingDetails: ['외부 동작 확인이 남음.'] }]);
+  assert.match(result.entries[0].markdown, /- 해결\n  - 빈 입력을 구분하는 검사 방안을 검토함\./);
+  assert.match(result.entries[0].markdown, /- 남은 작업\n  - 외부 동작 확인이 남음\./);
+  assert.equal(result.entries[0].markdown.match(/Kiro 대화/g).length, 1);
+  assert.equal(calls, 1);
+  await assert.rejects(() => run([{ sourceIds: ['a0'], workDetails: [], remainingDetails: [] }]), error => error.status === 502 && /대화 1개/.test(error.message));
+  assert.equal(calls, 2);
+  const valid = { sourceIds: ['a0'], workDetails: ['빈 입력 검사 방안을 검토함.'], remainingDetails: [] };
+  for (const groups of [
+    [{ ...valid, sourceIds: [] }],
+    [{ ...valid, sourceIds: ['a0', 'a0'] }],
+    [{ ...valid, sourceIds: ['a0:e0'] }],
+    [{ ...valid, sourceIds: ['invented'] }],
+    [{ ...valid, sourceIds: 'a0' }],
+    [{ ...valid, workDetails: [{ text: 'nested-private-fixture', sourceIds: ['a0'] }] }],
+    [{ ...valid, workDetails: ['nested-private-fixture\n추가 줄'] }],
+    [{ ...valid, workDetails: ['가'.repeat(401)] }],
+    [{ ...valid, remainingDetails: ['😀'.repeat(401)] }],
+    [{ ...valid, remainingDetails: Array(7).fill('확인 대기') }],
+    [{ ...valid, workDetails: Array(13).fill('입력 검사 검토') }],
+    [{ ...valid, extra: 'nested-private-fixture' }],
+    [{ sourceIds: ['a0'], workDetails: [] }],
+    [valid, valid],
+  ]) {
+    const before = calls;
+    await assert.rejects(() => run(groups), error => {
+      assert.equal(error.status, 502);
+      assert.match(error.message, /기존 초안은 유지됩니다/);
+      assert.doesNotMatch(error.message, /nested-private-fixture/);
+      return true;
+    });
+    assert.equal(calls, before + 1);
+  }
 });
 
 test('redacts daily evidence before transmission and rendering without altering authoritative commit identities or note references', async () => {
@@ -81,6 +161,7 @@ test('redacts daily evidence before transmission and rendering without altering 
         solutionIds: sources.filter(source => source.type === 'commit' || source.hint === 'solutionIds').map(source => source.id),
         verificationIds: notes.filter(source => source.hint === 'verificationIds').map(source => source.id),
         workDetails: [{ text: '입력 오류 처리를 보완함', sourceIds: ['c0'] }],
+        remainingDetails: [],
       }]));
     },
   }).generate(input);
@@ -163,27 +244,29 @@ test('commit-only generation never invents issue or verification results', async
   );
 });
 
-test('the provider contract bounds titles and work descriptions before server validation', async () => {
+test('the provider contract keeps short titles but permits detailed bounded work reports', async () => {
   const result = await createDraftGenerator({
     apiKey: 'fixture',
     fetchImpl: async (_url, options) => {
       const items = JSON.parse(options.body).text.format.schema.properties.tasks.items;
       const properties = (items.anyOf?.[0] ?? items).properties;
-      for (const field of [properties.title, properties.workDetails.items.properties.text]) {
+      const work = JSON.parse(options.body).text.format.schema.$defs.solution.anyOf[0].properties;
+      for (const [field, limit] of [[properties.title, 120], [work.workDetails.items, 400]]) {
         assert.equal(field.minLength, 1);
-        assert.equal(field.maxLength, 120);
+        assert.equal(field.maxLength, limit);
         const pattern = new RegExp(field.pattern);
         assert(pattern.test('요청 처리 보완'));
         for (const invalid of ['', '  ', '제목\n다음 줄', '제목\u007f'])
           assert(!pattern.test(invalid));
       }
-      assert.equal(properties.workDetails.items.properties.sourceIds.minItems, 1);
+      assert.equal(work.sourceIds.minItems, 1);
+      assert.equal(work.workDetails.minItems, 1);
       return Response.json(completed([
         {
           ...task,
           title: '제'.repeat(Math.min(properties.title.maxLength ?? 121, 121)),
           workDetails: Array.from(
-            { length: Math.min(properties.workDetails.maxItems ?? 7, 7) },
+            { length: Math.min(work.workDetails.maxItems ?? 13, 13) },
             () => ({ text: '요청 처리 보완', sourceIds: ['c0'] }),
           ),
         },
@@ -191,7 +274,39 @@ test('the provider contract bounds titles and work descriptions before server va
     },
   }).generate(payload);
   assert.equal(result.taskCount, 1);
-  assert.equal(result.entries[0].markdown.match(/  - 요청 처리 보완/g).length, 6);
+  assert.equal(result.entries[0].markdown.match(/  - 요청 처리 보완/g).length, 12);
+});
+
+test('detailed work keeps implementation boundaries, decisions and supported measurements without historical facts', async () => {
+  const description = 'gateway.py의 send_batch에서 요청을 묶음별로 분리하고 기존 오류 코드를 유지함. '.repeat(3).trim();
+  assert(description.length > 120 && description.length <= 400);
+  const details = Array.from({ length: 8 }, (_, index) => ({ text: `${index + 1}. ${description}`, sourceIds: ['c0'] }));
+  const result = await createDraftGenerator({ apiKey: 'fixture', fetchImpl: async () => Response.json(completed([{
+    ...task, issueIds: [], solutionIds: ['c0'], verificationIds: ['n0'], workDetails: details,
+  }])) }).generate({ ...payload, commits: [payload.commits[0]], notes: { [payload.start]: '검증: 로컬 테스트 17개 통과, 외부 연동 미확인' } });
+  for (const detail of details) assert(result.entries[0].markdown.includes(detail.text));
+  assert.match(result.entries[0].markdown, /로컬 테스트 17개 통과, 외부 연동 미확인/);
+  for (const workDetails of [Array(13).fill(details[0]), [{ text: '가'.repeat(401), sourceIds: ['c0'] }]])
+    await assert.rejects(() => createDraftGenerator({ apiKey: 'fixture', fetchImpl: async () => Response.json(completed([{ ...task, workDetails }])) }).generate(payload), error => error.status === 502);
+});
+
+test('a conversation can retain distinct problem statements without repeating or inventing evidence', async () => {
+  const source = { source: 'codex', project: 'project', date: payload.start, title: '입력과 로그 오류 검토',
+    text: '사용자: 빈 입력에서 작업이 멈추고 로그에도 원인이 없다. 재시도 범위가 문서와 다르다. 입력 검사를 보완했고 로그 확인은 남았다.' };
+  const issues = ['빈 입력에서 작업이 중단됨.', '실패 로그에 원인 위치가 남지 않음.', '재시도 범위가 문서와 달라 확인이 필요함.']
+    .map(text => ({ sourceId: 'a0', text, evidenceId: 'a0:e0' }));
+  const generate = conversationIssues => createDraftGenerator({ apiKey: 'fixture', loadConversationSources: () => [source],
+    fetchImpl: async () => Response.json(completed([{ ...task, issueIds: ['a0'], solutionIds: ['a0'], verificationIds: [],
+      workDetails: [{ text: '중단 원인을 줄이도록 입력 검사를 보완함.', sourceIds: ['a0'] }],
+    }], conversationIssues)),
+  }).generate({ ...payload, commits: [], notes: {}, conversationPreviewId: 'e'.repeat(32) });
+  const result = await generate(issues.slice(0, 2));
+  for (const issue of issues.slice(0, 2)) assert(result.entries[0].markdown.includes(issue.text));
+  assert.equal(result.entries[0].markdown.match(/Codex 대화/g).length, 1);
+  assert((await generate(issues)).entries[0].markdown.includes(issues[2].text));
+  await assert.rejects(() => generate([issues[0], issues[0]]), error => error.status === 502);
+  await assert.rejects(() => generate([...issues, { ...issues[0], text: '추가 문제' }]), error => error.status === 502);
+  await assert.rejects(() => generate([{ ...issues[0], evidenceId: 'a1:e0' }]), error => error.status === 502);
 });
 
 test('every provider task variant requires evidence and preserves issue-only and verification-only work', async () => {
@@ -204,11 +319,11 @@ test('every provider task variant requires evidence and preserves issue-only and
         const items = JSON.parse(options.body).text.format.schema.properties.tasks.items;
         const variants = items.anyOf ?? [items];
         const requiresEvidence = variants.every((variant) =>
-          ['issueIds', 'solutionIds', 'verificationIds'].some(
+          ['issueIds', 'solutions', 'verificationIds'].some(
             (key) => (variant.properties[key].minItems ?? 0) >= 1,
           ),
         );
-        assert(variants.some((variant) => variant.properties[section].minItems === 1));
+        assert(variants.some((variant) => variant.properties[section === 'solutionIds' ? 'solutions' : section].minItems === 1));
         return Response.json(completed([
           { ...task, issueIds: [], solutionIds: [], verificationIds: [],
             [section]: requiresEvidence ? ['n0'] : [] },
@@ -368,6 +483,8 @@ test('rejects invented, omitted, repeated, cross-date sources and commits as ver
     [{ ...task, issueIds: ['n2'], verificationIds: ['n0'] }],
     [{ ...task, title: 'title\n### injected' }],
     [{ ...task, explanation: 'untrusted extra content' }],
+    [{ ...task, title: '제'.repeat(121) }],
+    [{ ...task, title: '😀'.repeat(121) }],
   ];
   for (const tasks of variants) {
     const generator = createDraftGenerator({
@@ -620,7 +737,7 @@ test('work details reject invalid, cross-task and non-solution evidence and pres
     [{ text: 'duplicate', sourceIds: ['c0', 'c0'] }],
     [{ text: 'injected\nheading', sourceIds: ['c0'] }],
     [{ text: 'x'.repeat(401), sourceIds: ['c0'] }],
-    [{ text: 'x'.repeat(121), sourceIds: ['c0'] }],
+    [{ text: '😀'.repeat(401), sourceIds: ['c0'] }],
     [{ text: 'no evidence', sourceIds: [] }],
   ])
     await assert.rejects(
@@ -650,6 +767,195 @@ test('work details reject invalid, cross-task and non-solution evidence and pres
     (error) => error.status === 400,
   );
   assert.equal(calls, 0);
+});
+
+test('work-detail evidence is restricted to actual eligible source IDs after conversation loading', async () => {
+  let format;
+  let sources;
+  const generator = createDraftGenerator({
+    apiKey: 'fixture',
+    loadConversationSources: () => [{ source: 'kiro', project: 'project', title: '입력 오류 검토', date: payload.start, text: '사용자: 입력 오류 처리를 검토함.' }],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      format = body.text.format.schema;
+      sources = JSON.parse(body.input[1].content).sources;
+      if (sources.length === 1 && sources[0].hint === 'verificationIds')
+        return Response.json(completed([{ ...task, issueIds: [], solutionIds: [], verificationIds: ['n0'] }]));
+      return Response.json(completed([{ ...task,
+        solutionIds: ['c0', 'c1', 'n1', 'a0'],
+        workDetails: [{ text: '입력 오류 처리를 검토함.', sourceIds: ['c0', 'c1', 'a0'] }],
+      }]));
+    },
+  });
+  await generator.generate({ ...payload, conversationPreviewId: 'd'.repeat(32) });
+  for (const variant of format.properties.tasks.items.anyOf) {
+    const fields = variant.properties;
+    const resolve = value => value.$ref ? format.$defs[value.$ref.split('/').at(-1)] : value;
+    const allowed = resolve(format.$defs.solution.anyOf[0].properties.sourceIds.items).enum;
+    assert.deepEqual(allowed, ['c0', 'c1', 'n1', 'a0']);
+    assert(!allowed.includes('a0:e0'));
+    assert(!allowed.includes('n0'));
+    assert(!allowed.includes('n2'));
+    assert.equal(fields.solutions.items.$ref, '#/$defs/solution');
+    for (const section of ['issueIds', 'verificationIds'])
+      assert.deepEqual(resolve(fields[section].items).enum, sources.map(source => source.id));
+  }
+  const firstSchema = format;
+  await generator.generate({ ...payload, commits: [], notes: { [payload.start]: '검증: 테스트 미실행' } });
+  assert.deepEqual(firstSchema.$defs.sourceId.enum, ['c0', 'c1', 'n0', 'n1', 'n2', 'a0']);
+  for (const variant of format.properties.tasks.items.anyOf)
+    assert.equal(variant.properties.solutions.maxItems, 0);
+});
+
+test('Unicode work descriptions, titles and conversation issues follow the schema character limit', async () => {
+  const text = '😀'.repeat(400);
+  const result = await createDraftGenerator({
+    apiKey: 'fixture',
+    loadConversationSources: () => [{ source: 'codex', project: 'project', title: '입력 오류 검토', date: payload.start, text: '사용자: 입력 오류의 원인을 검토함.' }],
+    fetchImpl: async () => Response.json(completed([{
+      ...task, title: '😀'.repeat(120), issueIds: ['a0'], solutionIds: ['c0'], verificationIds: [],
+      workDetails: [{ text, sourceIds: ['c0'] }],
+    }], [{ sourceId: 'a0', text, evidenceId: 'a0:e0' }])),
+  }).generate({ ...payload, commits: [payload.commits[0]], notes: {}, conversationPreviewId: 'd'.repeat(32) });
+  assert(result.entries[0].markdown.includes(text));
+});
+
+test('work-detail validation identifies the failure without exposing response content or retrying', async () => {
+  const cases = [
+    [{ text: 'fixture-private-value', sourceIds: ['c0'], extra: true }, /형식/],
+    [{ text: '가'.repeat(401), sourceIds: ['c0'] }, /400자/],
+    [{ text: '😀'.repeat(401), sourceIds: ['c0'] }, /400자/],
+    [{ text: 'fixture-private-value\n추가 줄', sourceIds: ['c0'] }, /문장/],
+    [{ text: 'fixture-private-value', sourceIds: [] }, /근거가 없거나/],
+    [{ text: 'fixture-private-value', sourceIds: ['c0', 'c0'] }, /중복/],
+    [{ text: 'fixture-private-value', sourceIds: ['n0'] }, /날짜·분류/],
+    [{ text: 'fixture-private-value', sourceIds: ['a0:e0'] }, /해결 근거와 연결/],
+  ];
+  for (const [detail, message] of cases) {
+    let calls = 0;
+    await assert.rejects(() => createDraftGenerator({
+      apiKey: 'fixture', fetchImpl: async () => {
+        calls++;
+        return Response.json(completed([{ ...task, workDetails: [detail] }]));
+      },
+    }).generate(payload), error => {
+      assert.equal(error.status, 502);
+      assert.match(error.message, message);
+      assert.match(error.message, /기존 초안은 유지됩니다/);
+      assert(!error.message.includes('fixture-private-value'));
+      return true;
+    });
+    assert.equal(calls, 1);
+  }
+});
+
+test('conversation generation accepts 60000 characters and rejects 60001 before a paid request', async () => {
+  const sources = Array.from({ length: 14 }, (_, index) => ({
+    source: 'kiro', project: 'project', title: '입력 조건 검토',
+    date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
+    text: '가'.repeat(index < 10 ? 4286 : 4285),
+  }));
+  const tasks = Array.from({ length: 7 }, (_, day) => {
+    const ids = [`a${day}`, `a${day + 7}`];
+    return { ...task, date: sources[day].date, issueIds: [], verificationIds: [],
+      solutionIds: ids, workDetails: [{ text: '입력 조건을 검토함.', sourceIds: ids }] };
+  });
+  let calls = 0;
+  const generator = createDraftGenerator({
+    apiKey: 'fixture', loadConversationSources: () => sources,
+    fetchImpl: async (_url, options) => {
+      calls++;
+      const sent = JSON.parse(JSON.parse(options.body).input[1].content).sources;
+      assert.equal(sent.flatMap(item => item.evidence).reduce((sum, part) => sum + part.text.length, 0), 60000);
+      return Response.json(completed(tasks));
+    },
+  });
+  const input = { ...payload, end: '2026-11-08', commits: [], notes: {}, conversationPreviewId: 'd'.repeat(32) };
+  assert.equal((await generator.generate(input)).entries.length, 7);
+  sources[0].text += '가';
+  await assert.rejects(() => generator.generate(input), error => error.status === 400 && /60,000자/.test(error.message));
+  assert.equal(calls, 1);
+});
+
+test('twenty conversations across a full week support 140 daily sources and 420 distinct problem summaries', async () => {
+  const sources = Array.from({ length: 140 }, (_, index) => ({
+    source: 'kiro', project: 'project', title: '입력 조건 검토',
+    date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
+    text: '사용자: 빈 입력 처리와 예외 로그, 재시도 범위의 확인이 필요함.',
+  }));
+  const tasks = Array.from({ length: 7 }, (_, day) => ({
+    ...task, date: sources[day].date, solutionIds: [], verificationIds: [],
+    issueIds: sources.flatMap((_, index) => index % 7 === day ? [`a${index}`] : []),
+  }));
+  const issues = sources.flatMap((_, index) => ['빈 입력의 처리가 필요함.', '예외 로그 확인이 필요함.', '재시도 범위 확인이 필요함.']
+    .map(text => ({ sourceId: `a${index}`, text, evidenceId: `a${index}:e0` })));
+  const generator = createDraftGenerator({
+    apiKey: 'fixture', loadConversationSources: () => sources,
+    fetchImpl: async (_url, options) => {
+      assert.equal(JSON.parse(options.body).text.format.schema.properties.conversationIssues.maxItems, 420);
+      return Response.json(completed(tasks, issues));
+    },
+  });
+  const result = await generator.generate({ ...payload, end: '2026-11-08', commits: [], notes: {}, conversationPreviewId: 'd'.repeat(32) });
+  assert.equal(result.entries.length, 7);
+});
+
+test('pending-only conversations remain visible without inventing completed work or triggering missing-coverage errors', async () => {
+  for (const provider of ['codex', 'kiro', 'claude']) {
+    let calls = 0;
+    const run = remainingDetails => createDraftGenerator({ apiKey: 'fixture',
+      loadConversationSources: () => [{ source: provider, project: 'project', date: payload.start,
+        title: '후속 확인', text: '사용자: 외부 연동 확인은 아직 하지 못했고 다음 작업으로 남아 있음.' }],
+      fetchImpl: async () => { calls++; return Response.json(completed([{
+        ...task, issueIds: [], solutionIds: ['a0'], verificationIds: [], workDetails: [], remainingDetails,
+      }])); },
+    }).generate({ ...payload, commits: [], notes: {}, conversationPreviewId: 'e'.repeat(32) });
+    const result = await run([{ text: '외부 연동 확인이 남아 있음.', sourceIds: ['a0'] }]);
+    assert.match(result.entries[0].markdown, /- 남은 작업\n  - 외부 연동 확인이 남아 있음\./);
+    assert.doesNotMatch(result.entries[0].markdown, /^- (해결|검증)$|사용자:/m);
+    assert.equal(calls, 1);
+    await assert.rejects(() => run([]), error => error.status === 502 && /대화 1개/.test(error.message));
+    assert.equal(calls, 2);
+  }
+});
+
+test('only context-free commits and eligible notes can omit solution descriptions after authoritative loading', async () => {
+  await createDraftGenerator({ apiKey: 'fixture', fetchImpl: async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body).text.format.schema.$defs.fallbackSourceId.enum, ['c0', 'c1', 'n1']);
+    return Response.json(completed());
+  } }).generate(payload);
+  const run = (workDetails, inspect, remainingDetails = []) => createDraftGenerator({ apiKey: 'fixture',
+    loadCommitContexts: async () => new Map(payload.commits.map((commit, index) => [`${commit.repository}\0${commit.hash}`, index ? '' : '입력 처리를 변경함.'])),
+    loadConversationSources: () => [{ source: 'kiro', project: 'project', date: payload.start, title: '입력 처리 논의', text: '사용자: 입력 처리를 검토함.' }],
+    fetchImpl: async (_url, options) => {
+      const format = JSON.parse(options.body).text.format.schema;
+      if (inspect) {
+        assert.deepEqual(format.$defs.fallbackSourceId.enum, ['c1', 'n1']);
+        for (const variant of format.$defs.solution.anyOf) {
+          const fields = variant.properties;
+          const ids = format.$defs[fields.sourceIds.items.$ref.split('/').at(-1)].enum;
+          if (fields.remainingDetails.maxItems > 0) assert.deepEqual(ids, ['a0']);
+          if (ids.includes('c0')) assert.equal(fields.remainingDetails.maxItems, 0);
+        }
+      }
+      return Response.json(completed([{ ...task, solutionIds: [...task.solutionIds, 'a0'], workDetails, remainingDetails }]));
+    },
+  }).generate({ ...payload, conversationPreviewId: 'e'.repeat(32) });
+  assert.equal((await run([{ text: '입력 처리를 변경하고 관련 방안을 검토함.', sourceIds: ['c0', 'a0'] }], true)).taskCount, 1);
+  const mixed = await run([{ text: '입력 처리를 변경함.', sourceIds: ['c0'] }], true,
+    [{ text: '후속 입력 처리 검토가 남아 있음.', sourceIds: ['a0'] }]);
+  assert.match(mixed.entries[0].markdown, /- 남은 작업/);
+  assert.doesNotMatch(mixed.entries[0].markdown, /사용자:/);
+  for (const [ids, counts] of [[['a0'], /커밋 1개.*대화 0개/], [['c0'], /커밋 0개.*대화 1개/], [[], /커밋 1개.*대화 1개/]]) {
+    const workDetails = ids.length ? [{ text: '입력 처리를 검토함.', sourceIds: ids }] : [];
+    await assert.rejects(() => run(workDetails), error => {
+      assert.equal(error.status, 502);
+      assert.match(error.message, counts);
+      assert.match(error.message, /기존 초안은 유지됩니다/);
+      assert.doesNotMatch(error.message, /project|입력 처리를/);
+      return true;
+    });
+  }
 });
 
 test('conversation-only drafts use the frozen server preview and never treat AI statements as verification', async () => {
@@ -717,6 +1023,77 @@ test('conversation-only drafts use the frozen server preview and never treat AI 
       }),
     (error) => error.status === 502,
   );
+});
+
+test('one conversation retains its problem, work and pending steps with or without a related commit', async () => {
+  const source = {
+    source: 'kiro', project: 'example-worker', title: '입력 오류 처리', date: payload.start,
+    text: '사용자: 빈 입력에서 작업이 멈춤. 입력 검사를 추가하고 로컬 동작을 확인함. 배포 후 확인은 남아 있음.\nAI 응답(미검증): 테스트 통과를 주장함.',
+  };
+  const issue = { sourceId: 'a0', text: '빈 입력에서 작업이 중단됨.', evidenceId: 'a0:e0' };
+  for (const withCommit of [false, true]) {
+    const ids = withCommit ? ['c0', 'a0'] : ['a0'];
+    const work = { ...task, title: '입력 오류 처리 보완', issueIds: ['a0'], solutionIds: ids, verificationIds: [],
+      workDetails: [{ text: '작업이 중단되지 않도록 입력 검사를 추가함.', sourceIds: ids }],
+      remainingDetails: [{ text: '배포 후 동작 확인이 남아 있음.', sourceIds: ['a0'] }],
+    };
+    const result = await createDraftGenerator({
+      apiKey: 'fixture', loadConversationSources: () => [source],
+      fetchImpl: async (_url, options) => {
+        const format = JSON.parse(options.body).text.format.schema;
+        for (const variant of format.properties.tasks.items.anyOf) {
+          assert(variant.required.includes('remainingDetails'));
+          assert.equal(variant.properties.remainingDetails.maxItems, 6);
+          const ref = variant.properties.remainingDetails.items.properties.sourceIds.items.$ref;
+          assert.deepEqual(format.$defs[ref.split('/').at(-1)].enum, ['a0']);
+        }
+        return Response.json(completed([work], [issue]));
+      },
+    }).generate({ ...payload, commits: withCommit ? [payload.commits[0]] : [], notes: {}, conversationPreviewId: 'e'.repeat(32) });
+    assert.equal(result.taskCount, 1);
+    const text = result.entries[0].markdown;
+    assert.match(text, /- 이슈\n  - 빈 입력에서 작업이 중단됨\./);
+    assert.match(text, /- 해결\n  - 작업이 중단되지 않도록 입력 검사를 추가함\./);
+    assert.match(text, /- 남은 작업\n  - 배포 후 동작 확인이 남아 있음\./);
+    assert.equal(text.match(/Kiro 대화/g).length, 1);
+    assert.doesNotMatch(text, /테스트 통과|^- 검증$/m);
+  }
+});
+
+test('conversation reuse is limited to issue and solution within the same task and pending details require assigned conversation sources', async () => {
+  const sources = [payload.start, '2026-11-03'].map(date => ({ source: 'codex', project: 'project', title: '입력 오류 검토', date,
+    text: '사용자: 입력 오류가 있음. 처리 방안을 검토함. 외부 확인은 남음.' }));
+  const issue = { sourceId: 'a0', text: '입력 오류가 발생함.', evidenceId: 'a0:e0' };
+  const mixed = { ...task, issueIds: ['a0'], solutionIds: ['c0', 'n0', 'a0'], verificationIds: [],
+    workDetails: [{ text: '입력 처리를 검토함.', sourceIds: ['a0'] }], remainingDetails: [],
+  };
+  const later = { ...task, date: '2026-11-03', issueIds: [], solutionIds: ['a1'], verificationIds: [],
+    workDetails: [{ text: '후속 처리를 검토함.', sourceIds: ['a1'] }], remainingDetails: [],
+  };
+  const generate = tasks => createDraftGenerator({ apiKey: 'fixture', loadConversationSources: () => sources,
+    fetchImpl: async () => Response.json(completed(tasks, [issue])),
+  }).generate({ ...payload, commits: [payload.commits[0]], notes: { [payload.start]: '처리 방안 검토' }, conversationPreviewId: 'e'.repeat(32) });
+  assert.equal((await generate([mixed, later])).taskCount, 2);
+  for (const detail of [
+    { text: '남은 확인', sourceIds: ['c0'] },
+    { text: '남은 확인', sourceIds: ['n0'] },
+    { text: '남은 확인', sourceIds: ['a1'] },
+    { text: '남은 확인', sourceIds: ['a0:e0'] },
+    { text: '남은 확인', sourceIds: [] },
+    { text: '남은 확인', sourceIds: ['a0', 'a0'] },
+    { text: '가'.repeat(401), sourceIds: ['a0'] },
+    { text: '줄\n추가', sourceIds: ['a0'] },
+    { text: '남은 확인', sourceIds: ['a0'], extra: true },
+  ]) await assert.rejects(() => generate([{ ...mixed, remainingDetails: [detail] }, later]), error => error.status === 502);
+  for (const changed of [
+    { ...mixed, issueIds: ['a0', 'a0'] },
+    { ...mixed, solutionIds: [...mixed.solutionIds, 'a0'] },
+    { ...mixed, issueIds: ['a0', 'c0'] },
+    { ...mixed, issueIds: ['a0', 'n0'] },
+    { ...mixed, verificationIds: ['a0'] },
+    { ...mixed, remainingDetails: Array(7).fill({ text: '남은 확인', sourceIds: ['a0'] }) },
+  ]) await assert.rejects(() => generate([changed, later]), error => error.status === 502);
+  await assert.rejects(() => generate([mixed, { ...mixed, issueIds: [], solutionIds: ['a0'] }, later]), error => error.status === 502);
 });
 
 test('a conversation classified as an issue cannot fall back to its opening request', async () => {
@@ -807,7 +1184,7 @@ test('conversation issues render the grounded problem instead of the opening req
     [{ ...issue, sourceId: 'c0' }],
     [issue, issue],
     [{ ...issue, text: '설명\n### injected' }],
-    [{ ...issue, text: '가'.repeat(121) }],
+    [{ ...issue, text: '가'.repeat(401) }],
     [{ ...issue, evidenceId: '' }],
     [{ ...issue, evidenceId: 0 }],
     [{ sourceId: 'a0', text: issue.text, quote }],

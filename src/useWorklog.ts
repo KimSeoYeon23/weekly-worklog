@@ -8,6 +8,7 @@ import {
   readDraft,
   writeDraft,
   toMarkdown,
+  MAX_CONVERSATIONS,
 } from '../public/core.mjs';
 import {
   api,
@@ -20,6 +21,7 @@ import {
   parseStoredSummary,
   parsePageResponse,
   parsePublication,
+  parsePublicationPreview,
   parseConversations,
   parseConversationPreview,
   parseNotionEntries,
@@ -109,6 +111,8 @@ export function useWorklog() {
       configured: false,
       aiConfigured: false,
       page: null,
+      publicationPreview: null,
+      publicationSelected: [],
       busy: '',
       tab: 'preview',
       query: '',
@@ -131,7 +135,7 @@ export function useWorklog() {
   }
 
   function updateDraft(changes: Partial<Draft>, extra: Partial<Model> = {}) {
-    const next = { ...current.current, ...changes, ...extra };
+    const next = { ...current.current, ...changes, ...extra, publicationPreview: null, publicationSelected: [] };
     const data: Draft = {
       selected: next.selected,
       commits: next.commits,
@@ -241,6 +245,8 @@ export function useWorklog() {
       start,
       end,
       page: null,
+      publicationPreview: null,
+      publicationSelected: [],
       noteDate: initialNoteDate({ start, end }),
       collectionStatus: restored.commits.length
         ? '저장해둔 커밋 기록을 불러왔어요.'
@@ -499,8 +505,8 @@ export function useWorklog() {
 
   function selectConversations(ids: string[]) {
     if (current.current.busy) return;
-    if (ids.length > 5) {
-      notify('대화는 한 번에 5개까지 선택할 수 있어요.', true);
+    if (ids.length > MAX_CONVERSATIONS) {
+      notify(`대화는 한 번에 ${MAX_CONVERSATIONS}개까지 선택할 수 있어요.`, true);
       return;
     }
     patch({
@@ -595,21 +601,47 @@ export function useWorklog() {
     }
   }
 
+  async function previewPublish() {
+    if (current.current.busy) return;
+    const source = current.current;
+    patch({ busy: 'previewPublish', publicationPreview: null, publicationSelected: [], message: '', messageError: false });
+    try {
+      const preview = parsePublicationPreview(await api('/api/publish/preview', {
+        start: source.start, end: source.end,
+        entries: source.entries.filter(entry => entry.markdown.trim()),
+      }), source);
+      if (current.current.start !== source.start || current.current.end !== source.end || current.current.entries !== source.entries) {
+        notify('비교 중 초안이 바뀌었어요. 기존 기록을 다시 비교해주세요.', true);
+        return;
+      }
+      patch({ publicationPreview: preview, page: preview.page,
+        publicationSelected: preview.items.filter(item => item.status === 'new').map(item => item.id) });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
   async function publish() {
     if (current.current.busy) return;
     const source = current.current;
+    if (!source.publicationPreview || !source.publicationSelected.length) return;
     patch({ busy: 'publish', message: '', messageError: false });
     try {
       const result = parsePublication(
         await api('/api/publish', {
           start: source.start,
           end: source.end,
-          entries: source.entries.filter((entry) => entry.markdown.trim()),
+          previewId: source.publicationPreview.previewId,
+          selectedIds: source.publicationSelected,
         }),
         source,
       );
       const summary = `${result.published.length}일 반영 · 동일 내용 ${result.skipped.length}일 건너뜀`;
       patch({
+        publicationPreview: null,
+        publicationSelected: [],
         page: result.page,
         message: result.complete
           ? `${summary}. 노션에서 확인할 수 있어요.`
@@ -617,6 +649,7 @@ export function useWorklog() {
         messageError: !result.complete,
       });
     } catch (error) {
+      patch({ publicationPreview: null, publicationSelected: [] });
       notify(errorMessage(error), true);
     } finally {
       patch({ busy: '' });
@@ -651,6 +684,7 @@ export function useWorklog() {
     download,
     checkNotion,
     publish,
+    previewPublish,
   };
 }
 

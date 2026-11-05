@@ -78,7 +78,7 @@ export function DraftPanel({
   worklog: Worklog;
   openSettings: () => void;
 }) {
-  const { state, patch, updateDraft, copy, download, publish } = worklog;
+  const { state, patch, updateDraft, copy, download, previewPublish } = worklog;
   const hasContent = state.entries.some((entry) => entry.markdown.trim());
   const hasEntries = state.entries.length > 0;
   const busy = Boolean(state.busy);
@@ -231,6 +231,7 @@ export function DraftPanel({
                   aria-label={`${entry.date} 업무일지 Markdown`}
                   disabled={
                     state.busy === 'publish' ||
+                    state.busy === 'previewPublish' ||
                     state.busy === 'generate' ||
                     state.busy === 'summarize' ||
                     state.busy === 'importNotion'
@@ -295,12 +296,12 @@ export function DraftPanel({
             disabled={busy || !hasContent || !state.configured}
             title={
               state.configured
-                ? '편집한 초안을 기존 노션 페이지에 추가합니다'
+                ? '기존 노션 기록과 비교한 뒤 반영할 업무를 선택합니다'
                 : '노션 연결 설정이 필요해요'
             }
-            onClick={() => void publish()}
+            onClick={() => void previewPublish()}
           >
-            {state.busy === 'publish' ? '반영하는 중…' : '노션에 반영'}{' '}
+            {state.busy === 'previewPublish' ? '기존 기록 비교 중…' : state.busy === 'publish' ? '반영하는 중…' : '노션에 반영'}{' '}
             <Icon name="arrow" />
           </button>
         </div>

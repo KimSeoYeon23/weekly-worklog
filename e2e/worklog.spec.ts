@@ -44,6 +44,15 @@ async function setup(page: Page, configured = false, aiConfigured = false) {
       },
     }),
   );
+  await page.route('**/api/publish/preview', route => {
+    const entries = route.request().postDataJSON().entries;
+    return route.fulfill({ json: {
+      previewId: 'e'.repeat(32),
+      page: { id: '2'.repeat(32), title: '2026.11.02 ~ 2026.11.06', url: 'https://www.notion.so/' + '2'.repeat(32) },
+      items: entries.map((entry: { date: string; markdown: string }, index: number) => ({ ...entry, id: index.toString(16).padStart(32, '0'), title: '반영할 초안', status: 'new', matches: [] })),
+      existing: [], warnings: [],
+    } });
+  });
 }
 
 test('Notion links appear only after resolving the configured weekly page', async ({ page }) => {
@@ -202,6 +211,7 @@ test('locks editing while publishing and reports partial success without losing 
   await page.goto('/');
   await page.getByRole('tab', { name: 'Markdown 편집' }).click();
   await page.getByRole('button', { name: '노션에 반영' }).click();
+  await page.getByRole('button', { name: '선택한 1개 업무 반영' }).click();
   await expect(page.getByLabel('2026-11-02 업무일지 Markdown')).toBeDisabled();
   await expect(page.getByRole('button', { name: '연결 설정' })).toBeDisabled();
   finish();
@@ -211,6 +221,76 @@ test('locks editing while publishing and reports partial success without losing 
   );
   await expect(page.getByLabel('2026-11-02 업무일지 Markdown')).toBeEnabled();
 });
+
+test('publication comparison locks draft inputs while waiting and keeps drafts on read failure', async ({ page }) => {
+  await setup(page, true);
+  await page.addInitScript(data => localStorage.setItem('weekly-worklog:v1:2026-11-02:2026-11-06', JSON.stringify(data)), saved);
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/publish/preview', async route => {
+    await pending;
+    await route.fulfill({ status: 502, json: { error: '기존 기록을 읽지 못했어요.' } });
+  });
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Markdown 편집' }).click();
+  await page.getByRole('button', { name: '노션에 반영' }).click();
+  await expect(page.getByLabel('2026-11-02 업무일지 Markdown')).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: '해당 날짜의 작업 메모' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '이전 주', exact: true })).toBeDisabled();
+  finish();
+  await expect(page.locator('#message')).toContainText('기존 기록을 읽지 못했어요.');
+  await expect(page.getByLabel('2026-11-02 업무일지 Markdown')).toHaveValue(saved.entries[0].markdown);
+  await expect(page.getByLabel('2026-11-02 업무일지 Markdown')).toBeEnabled();
+  await expect(page.getByRole('dialog', { name: '노션 반영 전 확인' })).not.toBeVisible();
+});
+
+for (const width of [1280, 390]) {
+  test(`publication review separates new, changed and unchanged tasks before a confirmed write at ${width}px`, async ({ page }) => {
+    await setup(page, true);
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(data => localStorage.setItem('weekly-worklog:v1:2026-11-02:2026-11-06', JSON.stringify(data)), saved);
+    const old = { id: 'a'.repeat(32), date: '2026-11-02', title: '기존 업무', markdown: '### 기존 업무\n- 기존 내용 <script>window.injected=true</script>' };
+    const items = [
+      { id: 'b'.repeat(32), date: old.date, title: '동일 업무', markdown: old.markdown, status: 'unchanged', matches: [old.id] },
+      { id: 'c'.repeat(32), date: old.date, title: '수정 업무', markdown: '### 수정 업무\n- 변경된 내용', status: 'changed', matches: [old.id] },
+      { id: 'd'.repeat(32), date: old.date, title: '새 업무', markdown: '### 새 업무\n- 새 작업 내용', status: 'new', matches: [] },
+    ];
+    await page.route('**/api/publish/preview', route => route.fulfill({ json: { previewId: 'e'.repeat(32), page: { id: '2'.repeat(32), title: '2026.11.02 ~ 2026.11.06', url: 'https://www.notion.so/' + '2'.repeat(32) }, existing: [old], items, warnings: [] } }));
+    let calls = 0;
+    await page.route('**/api/publish', route => {
+      calls++;
+      const body = route.request().postDataJSON();
+      expect(Object.keys(body).sort()).toEqual(['end', 'previewId', 'selectedIds', 'start']);
+      expect(body.previewId).toBe('e'.repeat(32));
+      expect(body.selectedIds.sort()).toEqual(['c'.repeat(32), 'd'.repeat(32)]);
+      return route.fulfill({ json: { page: { id: '2'.repeat(32), title: '2026.11.02 ~ 2026.11.06', url: 'https://www.notion.so/' + '2'.repeat(32) }, published: [old.date], skipped: [], complete: true } });
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: '노션에 반영' }).click();
+    const dialog = page.getByRole('dialog', { name: '노션 반영 전 확인' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: '2026-11-02 동일 업무 반영' })).toBeDisabled();
+    await expect(dialog.getByRole('checkbox', { name: '2026-11-02 수정 업무 반영' })).not.toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: '2026-11-02 새 업무 반영' })).toBeChecked();
+    expect(calls).toBe(0);
+    await dialog.getByRole('button', { name: '돌아가기' }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(calls).toBe(0);
+    await page.getByRole('button', { name: '노션에 반영' }).click();
+    const changed = dialog.locator('article').filter({ hasText: '수정 업무' });
+    await changed.locator('summary').click();
+    await expect(changed).toContainText('기존 내용 <script>window.injected=true</script>');
+    await expect(changed).toContainText('변경된 내용');
+    expect(await page.evaluate(() => (window as Window & { injected?: boolean }).injected)).toBeUndefined();
+    await changed.getByRole('checkbox').check();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: `artifacts/publication-review-${width}.png` });
+    await dialog.getByRole('button', { name: '선택한 2개 업무 반영' }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(calls).toBe(1);
+    await expect(page.locator('#preview-content')).toContainText('저장된 초안');
+  });
+}
 
 test('storage failure retains notes across periods and unconfigured Notion stays honest', async ({
   page,
@@ -454,7 +534,7 @@ test('inventory warnings remain visible while valid repositories can still be co
 });
 
 const aiMarkdown =
-  '### 요청 처리 개선\n- 해결\n  - 입력 파서의 빈 값 처리 보완\n  - 재시도 횟수 제한 추가\n  - 실패 응답을 구분하도록 수정\n- 검증\n  - 타입 검사 통과\n- 참고\n  - api · aaaaaaa\n  - 메모 2026.11.02 1행';
+  '### 요청 처리 개선\n- 이슈\n  - 빈 입력에서 작업이 중단됨\n- 해결\n  - 입력 파서의 빈 값 처리 보완\n  - 재시도 횟수 제한 추가\n  - 실패 응답을 구분하도록 수정\n- 검증\n  - 타입 검사 통과\n- 남은 작업\n  - 외부 연동 확인 대기\n- 참고\n  - api · aaaaaaa\n  - 메모 2026.11.02 1행';
 const aiResult = {
   entries: [{ date: '2026-11-02', markdown: aiMarkdown }],
   taskCount: 1,
@@ -517,6 +597,31 @@ async function mockConversations(page: Page) {
     });
   });
 }
+
+test('conversation selection permits twenty sessions, blocks the twenty-first and previews the chosen set', async ({ page }) => {
+  await setup(page, false, true);
+  const conversations = Array.from({ length: 21 }, (_, index) => ({
+    id: index.toString(16).padStart(32, '0'), source: 'codex', project: 'api',
+    title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: 10, messageCount: 1, truncated: false,
+  }));
+  await page.route('**/api/conversations', route => route.fulfill({ json: { conversations, warnings: [] } }));
+  await page.route('**/api/conversations/preview', route => {
+    expect(route.request().postDataJSON().ids).toEqual(conversations.slice(0, 20).map(item => item.id));
+    const sources = conversations.slice(0, 20).map(item => ({ ...conversationSources[0], title: item.title, text: '검토 내용 '.repeat(500) }));
+    return route.fulfill({ json: { previewId: 'f'.repeat(32), sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '대화 불러오기', exact: true }).click();
+  const choices = page.getByRole('group', { name: '가져올 AI 대화 선택' }).getByRole('checkbox');
+  for (let index = 0; index < 20; index++) await choices.nth(index).check();
+  await expect(page.getByText('20 / 20개 선택', { exact: true })).toBeVisible();
+  await choices.nth(20).click();
+  await expect(choices.nth(20)).not.toBeChecked();
+  await expect(page.locator('#message')).toContainText('20개까지');
+  await page.getByRole('button', { name: '선택한 대화 미리보기' }).click();
+  await expect(page.locator('#conversation-status')).toContainText('60,000자의 대화 자료를 준비했어요.');
+  await expect(page.getByRole('region', { name: '전송할 대화 미리보기' }).locator('article')).toHaveCount(20);
+});
 
 test('local conversations require explicit preview and send only its reference without persisting transcripts', async ({
   page,
@@ -800,6 +905,19 @@ test('AI generation locks editing, sends selected sources, persists a validated 
   await expect(page.locator('#ai-generate-button')).toHaveText(
     'AI 초안 생성 중…',
   );
+  const loading = page.getByRole('dialog', { name: '업무일지 초안을 만들고 있어요' });
+  await expect(loading).toBeVisible();
+  expect(await loading.evaluate(element => element.matches(':modal'))).toBe(true);
+  const box = (await loading.boundingBox())!;
+  expect(Math.abs(box.x + box.width / 2 - 640)).toBeLessThan(2);
+  expect(Math.abs(box.y + box.height / 2 - 480)).toBeLessThan(2);
+  await page.keyboard.press('Escape');
+  await expect(loading).toBeVisible();
+  await page.keyboard.press('Tab');
+  expect(await loading.evaluate(element => element.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Shift+Tab');
+  expect(await loading.evaluate(element => element.contains(document.activeElement))).toBe(true);
+  await page.screenshot({ path: 'artifacts/generation-loading-desktop.png' });
   await expect(page.getByLabel('2026-11-02 업무일지 Markdown')).toBeDisabled();
   await expect(
     page.getByRole('textbox', { name: '해당 날짜의 작업 메모' }),
@@ -811,6 +929,8 @@ test('AI generation locks editing, sends selected sources, persists a validated 
     page.getByRole('button', { name: '이전 주', exact: true }),
   ).toBeDisabled();
   finish();
+  await expect(page.locator('#generation-dialog')).not.toBeVisible();
+  await expect(page.locator('#ai-generate-button')).toBeFocused();
   await expect(page.locator('#preview-content')).toContainText(
     '요청 처리 개선',
   );
@@ -824,6 +944,8 @@ test('AI generation locks editing, sends selected sources, persists a validated 
     '재시도 횟수 제한 추가',
   );
   await expect(page.locator('#message')).toContainText('1개 업무로 AI 초안');
+  await expect(page.locator('#preview-content')).toContainText('빈 입력에서 작업이 중단됨');
+  await expect(page.locator('#preview-content')).toContainText('외부 연동 확인 대기');
   expect(calls).toBe(1);
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await page.screenshot({
@@ -850,6 +972,7 @@ test('AI provider failure and malformed replies preserve the edited draft', asyn
     saved,
   );
   let malformed = false;
+  let providerError = 'OpenAI 응답을 확인하지 못했어요.';
   await page.route('**/api/generate', (route) =>
     malformed
       ? route.fulfill({
@@ -860,7 +983,7 @@ test('AI provider failure and malformed replies preserve the edited draft', asyn
         })
       : route.fulfill({
           status: 502,
-          json: { error: 'OpenAI 응답을 확인하지 못했어요.' },
+          json: { error: providerError },
         }),
   );
   await page.goto('/');
@@ -870,6 +993,11 @@ test('AI provider failure and malformed replies preserve the edited draft', asyn
   await expect(page.locator('#message')).toContainText(
     'OpenAI 응답을 확인하지 못했어요.',
   );
+  await expect(page.locator('#preview-content')).toContainText('저장된 초안');
+  providerError = 'AI 작업 설명을 해당 업무의 해결 근거와 연결하지 못했어요. 기존 초안은 유지됩니다.';
+  await page.locator('#ai-generate-button').click();
+  await expect(page.locator('#message')).toContainText(providerError);
+  await expect(page.locator('#generation-dialog')).not.toBeVisible();
   await expect(page.locator('#preview-content')).toContainText('저장된 초안');
   malformed = true;
   await page.locator('#ai-generate-button').click();
@@ -936,8 +1064,11 @@ test('mobile AI draft flow remains readable without horizontal overflow', async 
   await setup(page, false, true);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**/api/generate', (route) =>
-    route.fulfill({
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/generate', async (route) => {
+    await pending;
+    await route.fulfill({
       json: {
         ...aiResult,
         entries: [
@@ -948,13 +1079,24 @@ test('mobile AI draft flow remains readable without horizontal overflow', async 
           },
         ],
       },
-    }),
-  );
+    });
+  });
   await page.goto('/');
   await page
     .getByRole('textbox', { name: '해당 날짜의 작업 메모' })
     .fill('검증: 브라우저 확인 완료');
   await page.locator('#ai-generate-button').click();
+  const loading = page.getByRole('dialog', { name: '업무일지 초안을 만들고 있어요' });
+  await expect(loading).toBeVisible();
+  const box = (await loading.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(16);
+  expect(box.width).toBeLessThanOrEqual(358);
+  expect(Math.abs(box.x + box.width / 2 - 195)).toBeLessThan(2);
+  expect(Math.abs(box.y + box.height / 2 - 422)).toBeLessThan(2);
+  await expect(loading.locator('.generation-spinner')).toHaveCSS('animation-name', 'none');
+  await page.screenshot({ path: 'artifacts/generation-loading-mobile.png' });
+  finish();
+  await expect(loading).not.toBeVisible();
   await expect(page.locator('#preview-content')).toContainText(
     '브라우저 확인 완료',
   );

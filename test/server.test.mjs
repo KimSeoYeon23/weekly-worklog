@@ -7,6 +7,50 @@ import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { createApp } from '../server.mjs';
 
+test('publication HTTP flow requires a frozen comparison and writes only its selected task once', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'worklog-publication-http-'));
+  const parentId = '1'.repeat(32);
+  const pageId = '2'.repeat(32);
+  const heading = { id: '3'.repeat(32), type: 'heading_2', heading_2: { rich_text: [{ plain_text: '2026.11.02' }] } };
+  let writes = 0;
+  let written;
+  const server = createApp({ root, token: 'fixture-notion-secret', parentId, notionFetch: async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/search') return Response.json({ results: [{ id: pageId, parent: { type: 'page_id', page_id: parentId },
+      properties: { title: { type: 'title', title: [{ plain_text: '2026.11.02 ~ 2026.11.06' }] } } }], has_more: false });
+    if (options.method === 'PATCH') {
+      writes++;
+      written = JSON.parse(options.body);
+      return Response.json({ results: written.children });
+    }
+    return Response.json({ results: [heading], has_more: false });
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const bootstrap = await fetch(origin + '/api/bootstrap');
+  const cookie = bootstrap.headers.get('set-cookie').split(';')[0];
+  const post = (path, value, headers = {}) => fetch(origin + path, { method: 'POST',
+    headers: { cookie, origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(value) });
+  const input = { start: '2026-11-02', end: '2026-11-06', entries: [{ date: '2026-11-02', markdown: '### 작업 A\n- 원래 내용\n### 작업 B\n- 추가할 내용' }] };
+  assert.equal((await post('/api/publish', input)).status, 409);
+  assert.equal((await post('/api/publish/preview', input, { cookie: '' })).status, 401);
+  assert.equal((await post('/api/publish/preview', input, { origin: 'https://evil.invalid' })).status, 403);
+  const previewResponse = await post('/api/publish/preview', input);
+  assert.equal(previewResponse.status, 200);
+  const preview = await previewResponse.json();
+  assert.equal(writes, 0);
+  assert.equal(preview.items.length, 2);
+  const selection = { start: input.start, end: input.end, previewId: preview.previewId, selectedIds: [preview.items[1].id], entries: [{ date: input.start, markdown: 'forged text' }] };
+  assert.equal((await post('/api/publish', selection, { cookie: '' })).status, 401);
+  assert.equal((await post('/api/publish', selection, { origin: 'https://evil.invalid' })).status, 403);
+  assert.equal((await post('/api/publish', selection)).status, 200);
+  assert.equal((await post('/api/publish', selection)).status, 200);
+  assert.equal(writes, 1);
+  assert.match(JSON.stringify(written), /추가할 내용/);
+  assert.doesNotMatch(JSON.stringify(written), /원래 내용|forged text|fixture-notion-secret/);
+});
+
 test('HTTP boundaries deny external origins, missing sessions, traversal and invalid bodies', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'worklog-http-'));
   const server = createApp({ root });
@@ -113,9 +157,15 @@ test('HTTP boundaries deny external origins, missing sessions, traversal and inv
     });
   assert.equal(
     (await publish(largeWeek)).status,
-    503,
-    'valid large week reaches Notion credential validation',
+    409,
+    'publication without a frozen comparison is rejected',
   );
+  const previewRequest = (body, headers = {}) => request('/api/publish/preview', {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  assert.equal((await previewRequest(largeWeek)).status, 503, 'valid preview reaches Notion credential validation');
+  assert.equal((await previewRequest(largeWeek, { cookie: '' })).status, 401);
+  assert.equal((await previewRequest(largeWeek, { origin: 'https://evil.invalid' })).status, 403);
   assert.equal((await publish({ text: 'x'.repeat(600000) })).status, 413);
   const malformedCookieStatus = await new Promise((resolve, reject) => {
     httpRequest(
@@ -278,12 +328,13 @@ test('AI generation requires session and exact origin before any paid external r
                       date: '2026-11-02',
                       title: '파서 수정',
                       issueIds: [],
-                      solutionIds: ['c0'],
                       verificationIds: [],
-                      workDetails: [
+                      remainingDetails: [],
+                      solutions: [
                         {
-                          text: '입력 처리 재시도 횟수 제한 추가',
                           sourceIds: ['c0'],
+                          workDetails: ['입력 처리 재시도 횟수 제한 추가'],
+                          remainingDetails: [],
                         },
                       ],
                     },
@@ -451,7 +502,7 @@ test('local conversation preview is protected, costs no model call and freezes r
         content: [
           {
             type: 'input_text',
-            text: '이 프로젝트 꼼꼼히 파악해봐.\n빈 입력을 받으면 작업이 멈춥니다.',
+            text: '이 프로젝트 꼼꼼히 파악해봐.\n빈 입력을 받으면 작업이 멈춥니다. 입력 검사 방안을 논의했고, 외부 동작 확인은 남았습니다.',
           },
         ],
       },
@@ -506,9 +557,9 @@ test('local conversation preview is protected, costs no model call and freezes r
                       date: '2026-11-02',
                       title: '입력 오류 처리 논의',
                       issueIds: ['a0'],
-                      solutionIds: [],
                       verificationIds: [],
-                      workDetails: [],
+                      solutions: [{ sourceIds: ['a0'], workDetails: ['빈 입력을 구분하는 검사 방안을 논의함.'], remainingDetails: ['외부 동작 확인이 남아 있음.'] }],
+                      remainingDetails: [],
                     },
                   ],
                 }),
@@ -593,7 +644,7 @@ test('local conversation preview is protected, costs no model call and freezes r
   const markdown = (await generated.json()).entries[0].markdown;
   assert.match(
     markdown,
-    /- 이슈\n  - 빈 입력 처리 중 작업이 중단됨\.\n- 참고\n  - Codex 대화/,
+    /- 이슈\n  - 빈 입력 처리 중 작업이 중단됨\.\n- 해결\n  - 빈 입력을 구분하는 검사 방안을 논의함\.\n- 남은 작업\n  - 외부 동작 확인이 남아 있음\.\n- 참고\n  - Codex 대화/,
   );
   assert.doesNotMatch(markdown, /이 프로젝트 꼼꼼히 파악해봐/);
 });
@@ -621,7 +672,7 @@ test('Claude HTTP flow freezes local excerpts and generates with Claude Code ref
       assert.match(sources[0].evidence[0].text, /빈 입력 처리 검토/);
       assert.doesNotMatch(JSON.stringify(sources), /changed-after-preview|fixture-claude-source/);
       return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
-        conversationIssues: [], tasks: [{ date: range.start, title: '입력 처리 검토', issueIds: [], solutionIds: ['a0'], verificationIds: [], workDetails: [{ text: '빈 입력 처리 방안을 검토함.', sourceIds: ['a0'] }] }],
+        conversationIssues: [], tasks: [{ date: range.start, title: '입력 처리 검토', issueIds: [], solutions: [{ sourceIds: ['a0'], workDetails: ['빈 입력 처리 방안을 검토함.'], remainingDetails: [] }], verificationIds: [], remainingDetails: [] }],
       }) }] }] });
     },
   });
@@ -674,7 +725,7 @@ test('daily and weekly HTTP generation redact source fields after authorization 
     requests.push(JSON.parse(body.input[1].content).sources);
     const value = body.text.format.name === 'weekly_summary'
       ? { work: [{ text: '입력 처리를 보완함', sourceIds: ['d0'] }], results: [], remaining: [] }
-      : { tasks: [{ date: '2026-11-02', title: '입력 처리 보완', issueIds: [], solutionIds: ['c0', 'n0', 'n1'], verificationIds: [], workDetails: [{ text: '입력 처리를 보완함', sourceIds: ['c0'] }] }], conversationIssues: [] };
+      : { tasks: [{ date: '2026-11-02', title: '입력 처리 보완', issueIds: [], solutions: [{ sourceIds: ['c0'], workDetails: ['입력 처리를 보완함'], remainingDetails: [] }, { sourceIds: ['n0', 'n1'], workDetails: [], remainingDetails: [] }], verificationIds: [], remainingDetails: [] }], conversationIssues: [] };
     return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(value) }] }] });
   } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

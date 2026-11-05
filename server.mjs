@@ -172,8 +172,10 @@ export function createApp({
                 body.end,
               ),
             );
+          if (url.pathname === '/api/publish/preview')
+            return json(200, await notion.previewPublication(body));
           if (url.pathname === '/api/publish')
-            return json(200, await notion.publish(body));
+            return json(200, await notion.confirmPublication(body));
           if (url.pathname === '/api/generate')
             return json(200, await draftGenerator.generate(body));
           if (url.pathname === '/api/summarize')

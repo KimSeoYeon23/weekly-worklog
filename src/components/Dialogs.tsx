@@ -1,6 +1,7 @@
-import type { RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { Worklog } from '../useWorklog';
 import { Icon } from './Icon';
+import { PublicationReview } from './PublicationReview';
 
 export function Dialogs({
   settingsRef,
@@ -11,8 +12,37 @@ export function Dialogs({
   helpRef: RefObject<HTMLDialogElement | null>;
   worklog: Worklog;
 }) {
+  const generationRef = useRef<HTMLDialogElement>(null);
+  const generating = worklog.state.busy === 'generate';
+  useEffect(() => {
+    if (!generating) return;
+    const dialog = generationRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [generating]);
+
   return (
     <>
+      <PublicationReview worklog={worklog} />
+      <dialog
+        id="generation-dialog"
+        className="generation-dialog"
+        ref={generationRef}
+        aria-labelledby="generation-title"
+        aria-describedby="generation-description"
+        onCancel={(event) => event.preventDefault()}
+        onKeyDown={(event) => {
+          if (event.key === 'Tab') event.preventDefault();
+        }}
+      >
+        <span className="generation-spinner" aria-hidden="true" />
+        <h2 id="generation-title">업무일지 초안을 만들고 있어요</h2>
+        <p id="generation-description" role="status">
+          선택한 자료를 읽고 업무별로 정리하고 있어요.
+          <br />
+          잠시만 기다려주세요.
+        </p>
+      </dialog>
       <dialog
         id="settings-dialog"
         ref={settingsRef}
@@ -133,8 +163,8 @@ export function Dialogs({
             <strong>복사하거나 노션에 반영해요</strong>
             <span>
               초안은 현재 브라우저에 임시 저장돼요. 브라우저 데이터를 지우기 전
-              파일로 저장해주세요. 수정한 내용을 다시 반영하면 별도 기록으로
-              추가됩니다.
+              파일로 저장해주세요. 노션에 반영을 누르면 기존 기록과 비교하고
+              선택한 업무만 추가합니다. 수정 후보는 직접 선택해야 하며 기존 기록은 유지합니다.
             </span>
           </li>
         </ol>

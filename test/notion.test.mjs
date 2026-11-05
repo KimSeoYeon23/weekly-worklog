@@ -27,6 +27,7 @@ function fixture({
   failRecordReads = false,
   weekBlocks,
   nestedBlocks = new Map(),
+  now,
 } = {}) {
   const blocks = weekBlocks ?? (noHeading
     ? []
@@ -38,6 +39,13 @@ function fixture({
   const writes = [];
   const calls = [];
   const children = new Map(nestedBlocks);
+  let childCounter = 1000;
+  const storedChild = (block) => {
+    const blockId = (++childCounter).toString(16).padStart(32, '0');
+    const { children: nested, ...content } = block[block.type];
+    if (nested?.length) children.set(blockId, nested.map(storedChild));
+    return { ...block, id: blockId, has_children: Boolean(nested?.length), [block.type]: content };
+  };
   const fetchImpl = async (url, options) => {
     calls.push({ url: String(url), method: options.method });
     assert.match(String(url), /^https:\/\/api\.notion\.com\/v1\//);
@@ -79,7 +87,7 @@ function fixture({
       writes.push(payload);
       for (const block of payload.children) {
         const blockId = (10 + writes.length).toString(16).padStart(32, '0');
-        children.set(blockId, block.toggle.children);
+        children.set(blockId, block.toggle.children.map(storedChild));
         const { children: _, ...toggle } = block.toggle;
         const position = blocks.findIndex((item) => item.id === after);
         assert(position >= 0);
@@ -101,7 +109,7 @@ function fixture({
     return Response.json(body);
   };
   return {
-    notion: createNotion({ token: 'fixture-token', parentId, fetchImpl }),
+    notion: createNotion({ token: 'fixture-token', parentId, fetchImpl, ...(now ? { now } : {}) }),
     writes,
     blocks,
     calls,
@@ -119,6 +127,101 @@ test('finds nested weekly page, paginates blocks, preserves existing content and
   const second = await notion.publish(data);
   assert.deepEqual(second.skipped, ['2026-11-02']);
   assert.equal(writes.length, 1);
+});
+
+test('publication review compares tasks rather than whole days and writes only the approved new task', async () => {
+  const { notion, writes } = fixture();
+  await notion.publish(data);
+  const input = { ...data, entries: [{ date: data.start, markdown: data.entries[0].markdown.replace('###', '#') + '\r\n\r\n## web\r\n* Update form' }] };
+  const plan = await notion.previewPublication(input);
+  assert.deepEqual(plan.items.map(item => item.status), ['unchanged', 'new']);
+  assert.equal(writes.length, 1);
+  const selection = { start: data.start, end: data.end, previewId: plan.previewId, selectedIds: [plan.items[1].id] };
+  assert.equal((await notion.confirmPublication(selection)).complete, true);
+  assert.equal(writes.length, 2);
+  const added = JSON.stringify(writes[1]);
+  assert.match(added, /Update form/);
+  assert.doesNotMatch(added, /Fix parsing/);
+  assert.equal((await notion.confirmPublication(selection)).complete, true);
+  assert.equal(writes.length, 2);
+  const imported = await notion.previewPublication({ ...data, entries: [{ date: data.start, markdown: '### web\n- Update form\n### api\n- Fix parsing' }] });
+  assert(imported.items.every(item => item.status === 'unchanged'));
+});
+
+test('changed tasks require explicit selection, show existing content and cannot use forged or stale approval', async () => {
+  const { notion, writes, blocks } = fixture();
+  await notion.publish(data);
+  const plan = await notion.previewPublication({ ...data, entries: [{ date: data.start, markdown: '### api\n- Improve parsing' }] });
+  assert.equal(plan.items[0].status, 'changed');
+  assert.match(plan.existing[0].markdown, /기존 수기 기록|Fix parsing/);
+  assert(plan.items[0].matches.length > 0);
+  const selection = { start: data.start, end: data.end, previewId: plan.previewId, selectedIds: [plan.items[0].id] };
+  for (const change of [
+    { previewId: 'f'.repeat(32) }, { selectedIds: [] }, { selectedIds: ['f'.repeat(32)] },
+    { selectedIds: [plan.items[0].id, plan.items[0].id] }, { start: '2026-11-03' },
+  ]) await assert.rejects(() => notion.confirmPublication({ ...selection, ...change }));
+  assert.equal(writes.length, 1);
+  blocks.splice(1, 0, paragraph('paragraph', '외부에서 추가된 내용', 'a'.repeat(32)));
+  await assert.rejects(() => notion.confirmPublication(selection), error => error.status === 409);
+  assert.equal(writes.length, 1);
+});
+
+test('review preserves structured task sections and ignores title or reference overlap across dates', async () => {
+  const { notion, writes } = fixture();
+  const markdown = '### 입력 처리\n- 이슈\n  - 빈 입력 오류\n- 해결\n  - 입력 검사 보완\n- 참고\n  - api · aaaaaaa';
+  await notion.publish({ ...data, entries: [{ date: data.start, markdown }] });
+  const exact = await notion.previewPublication({ ...data, entries: [{ date: data.start, markdown }] });
+  assert.equal(exact.items.length, 1);
+  assert.equal(exact.items[0].status, 'unchanged');
+  const renamed = await notion.previewPublication({ ...data, entries: [{ date: data.start, markdown: markdown.replace('입력 처리', '오류 안내 보완') }] });
+  assert.equal(renamed.items[0].status, 'changed');
+  const differentDate = await notion.previewPublication({ ...data, entries: [{ date: '2026-11-03', markdown }] });
+  assert.equal(differentDate.items[0].status, 'new');
+  const edited = await notion.confirmPublication({ ...data, previewId: renamed.previewId, selectedIds: [renamed.items[0].id], entries: [{ date: data.start, markdown: 'forged text' }] });
+  assert.equal(edited.complete, true);
+  assert.doesNotMatch(JSON.stringify(writes.at(-1)), /forged text/);
+  assert.match(JSON.stringify(writes.at(-1)), /오류 안내 보완/);
+});
+
+test('unchanged tasks cannot be selected and approval expires without a write', async () => {
+  let time = 0;
+  const f = fixture();
+  await f.notion.publish(data);
+  const same = await f.notion.previewPublication(data);
+  await assert.rejects(() => f.notion.confirmPublication({ ...data, previewId: same.previewId, selectedIds: [same.items[0].id] }));
+  assert.equal(f.writes.length, 1);
+  const expiry = fixture({ now: () => time });
+  const plan = await expiry.notion.previewPublication(data);
+  time += 16 * 60 * 1000;
+  await assert.rejects(() => expiry.notion.confirmPublication({ ...data, previewId: plan.previewId, selectedIds: [plan.items[0].id] }), error => error.status === 409);
+  assert.equal(expiry.writes.length, 0);
+});
+
+test('reviewed partial results are cached and a fresh comparison excludes successful tasks', async () => {
+  const { notion, writes } = fixture({ failDate: '2026-11-03' });
+  const input = { ...data, entries: [...data.entries, { date: '2026-11-03', markdown: '### 후속 작업\n- 다음 작업' }] };
+  const plan = await notion.previewPublication(input);
+  const selection = { ...data, previewId: plan.previewId, selectedIds: plan.items.map(item => item.id) };
+  const result = await notion.confirmPublication(selection);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.published, [data.start]);
+  assert.deepEqual(await notion.confirmPublication(selection), result);
+  assert.equal(writes.length, 1);
+  const retry = await notion.previewPublication(input);
+  assert.deepEqual(retry.items.map(item => item.status), ['unchanged', 'new']);
+});
+
+test('concurrent reviewed writes are rejected and preview caches stay bounded', async () => {
+  const { notion, writes } = fixture();
+  const plan = await notion.previewPublication(data);
+  const selection = { ...data, previewId: plan.previewId, selectedIds: [plan.items[0].id] };
+  const results = await Promise.allSettled([notion.confirmPublication(selection), notion.confirmPublication(selection)]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(result => result.status === 'rejected' && result.reason.status === 409).length, 1);
+  assert.equal(writes.length, 1);
+  const oldest = await notion.previewPublication(data);
+  for (let index = 0; index < 10; index++) await notion.previewPublication(data);
+  await assert.rejects(() => notion.confirmPublication({ ...data, previewId: oldest.previewId, selectedIds: [oldest.items[0].id] }), error => error.status === 409);
 });
 
 test('published toggles show task titles while keeping the duplicate marker inside the record', async () => {

@@ -1,4 +1,6 @@
-import { requireValue, validateRange } from '../public/core.mjs';
+import {
+  requireValue, validateRange, MAX_CONVERSATION_SOURCES, MAX_CONVERSATION_CHARACTERS,
+} from '../public/core.mjs';
 import type {
   Bootstrap,
   Collection,
@@ -11,6 +13,7 @@ import type {
   WeeklySummary,
   NotionPage,
   Publication,
+  PublicationPreview,
   Range,
   Repository,
   ConversationItem,
@@ -286,10 +289,10 @@ export function parseConversationPreview(
       appReference(value.previewId) &&
       Array.isArray(value.sources) &&
       value.sources.length > 0 &&
-      value.sources.length <= 35 &&
+      value.sources.length <= MAX_CONVERSATION_SOURCES &&
       value.sources.every(conversationSource) &&
       value.sources.every((item) => dates.includes(item.date)) &&
-      positiveInteger(value.characters, 30000) &&
+      positiveInteger(value.characters, MAX_CONVERSATION_CHARACTERS) &&
       value.sources.reduce((sum, item) => sum + item.text.length, 0) ===
         value.characters,
     '대화 미리보기 응답을 확인하지 못했어요. 다시 확인해주세요.',
@@ -377,6 +380,31 @@ export function parseNotionEntries(value: unknown, range: Range) {
     '노션 기록 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.',
   );
   return { page: parsePage(value.page), entries: value.entries, warnings: value.warnings };
+}
+
+export function parsePublicationPreview(value: unknown, range: Range): PublicationPreview {
+  const dates = validateRange(range.start, range.end);
+  const task = (item: unknown): item is PublicationPreview['existing'][number] =>
+    record(item) && appReference(item.id) && entry(item) && dates.includes(item.date) &&
+    item.markdown.trim().length > 0 && typeof item.title === 'string' && item.title.length <= 200;
+  requireValue(record(value) && appReference(value.previewId) &&
+    Array.isArray(value.existing) && value.existing.length <= 1000 && value.existing.every(task) &&
+    new Set(value.existing.map(item => item.id)).size === value.existing.length &&
+    value.existing.reduce((sum, item) => sum + item.markdown.length, 0) <= 30000,
+    '노션 비교 결과를 확인하지 못했어요. 기존 기록을 다시 비교해주세요.');
+  const existing = value.existing;
+  requireValue(
+    Array.isArray(value.items) && value.items.length > 0 && value.items.length <= 630 &&
+    value.items.every(item => task(item) && record(item) &&
+      ['new', 'changed', 'unchanged'].includes(String(item.status)) && strings(item.matches) &&
+      item.matches.length <= existing.length && new Set(item.matches).size === item.matches.length &&
+      item.matches.every(id => existing.some(old => old.id === id && old.date === item.date)) &&
+      (item.status === 'new' ? item.matches.length === 0 : item.matches.length > 0)) &&
+    new Set(value.items.map(item => item.id)).size === value.items.length &&
+    value.items.reduce((sum, item) => sum + item.markdown.length, 0) <= 84000 &&
+    strings(value.warnings) && value.warnings.length <= 40 && value.warnings.every(item => item.length <= 1000),
+    '노션 비교 결과를 확인하지 못했어요. 기존 기록을 다시 비교해주세요.');
+  return { previewId: value.previewId, page: parsePage(value.page), items: value.items, existing: value.existing, warnings: value.warnings };
 }
 
 export function parsePublication(value: unknown, range: Range): Publication {

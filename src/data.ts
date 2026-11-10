@@ -447,7 +447,7 @@ export async function api(path: string, body?: unknown): Promise<unknown> {
   try {
     response = await fetch(path, {
       credentials: 'same-origin',
-      signal: AbortSignal.timeout(180000),
+      signal: AbortSignal.timeout(path === '/api/generate' || path === '/api/summarize' ? 300000 : 180000),
       ...(body
         ? {
             method: 'POST',

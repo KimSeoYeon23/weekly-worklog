@@ -4,6 +4,8 @@ export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
   workers: 1,
+  // Each test starts a cold renderer; first render plus bootstrap re-render takes ~4s under load.
+  expect: { timeout: 10_000 },
   use: {
     baseURL: 'http://127.0.0.1:4327',
     browserName: 'chromium',

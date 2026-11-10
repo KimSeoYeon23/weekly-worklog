@@ -1,5 +1,7 @@
 # Notion publication review
 
+> Historical implementation plan (2026-11-04). See the [README](../../README.md) and [usage details](../usage-details.md) for current behavior and setup.
+
 **Goal:** Review tasks against the current week's Notion records before adding selected work, preserving existing records and drafts.
 
 **Scope:** Split daily Markdown at task headings; classify exact canonical matches as unchanged, shared titles or references as changed candidates, and other tasks as new. This is deterministic comparison, not semantic identity detection. New tasks are selected by default; changed candidates require an explicit selection and are added as a new version. Existing records are never replaced.

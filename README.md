@@ -77,6 +77,20 @@ npm start
 
 브라우저에서 <http://127.0.0.1:4317>을 엽니다. `npm start`는 타입 검사와 프론트 빌드 후 서버를 실행합니다.
 
+### macOS에서 ARM/x64 설치 오류가 날 때
+
+설치된 esbuild는 `darwin-arm64`인데 실행 시 `darwin-x64`가 필요하다는 오류(또는 반대)가 나면, 의존성을 설치한 Node와 실행하는 Node의 아키텍처가 다른 상태입니다. Apple Silicon 맥에서도 Rosetta를 통해 x64 Node를 실행할 수 있으므로 설치와 실행에 같은 Node 환경을 사용해야 합니다.
+
+사용할 Node 환경을 먼저 선택하고 실행 중인 개발 서버를 종료한 뒤, 프로젝트 폴더의 같은 터미널에서 아래 명령을 실행하세요.
+
+```sh
+node -p process.arch
+npm ci --ignore-scripts
+npm run dev
+```
+
+첫 명령은 현재 Node의 아키텍처(`arm64` 또는 `x64`)를 표시합니다. `npm ci`는 잠금 파일의 버전을 유지하면서 의존성을 다시 설치합니다. TypeScript의 플랫폼 패키지를 찾지 못하는 오류도 같은 방법으로 확인할 수 있습니다. [esbuild의 플랫폼 설치 안내](https://esbuild.github.io/getting-started/#simultaneous-platforms)를 참고하세요.
+
 ### 환경 설정
 
 사용하려는 기능에 필요한 값만 `.env`에 입력합니다.

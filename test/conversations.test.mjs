@@ -330,7 +330,95 @@ test('excludes Markdown fence variants and keeps legacy final messages without p
   assert.doesNotMatch(text, /private/);
 });
 
-test('preview accepts twenty sessions across seven days but rejects twenty-one and oversized excerpts', async (t) => {
+test('preserves the middle of detailed explanations and their follow-up messages within the daily budget', async (t) => {
+  const f = await fixture(t);
+  const explanation = '입력 검사 배경 설명. '.repeat(150) +
+    '\n호환성: 기존 요청 형식은 유지하고 빈 입력만 별도 오류로 구분하기로 논의함.\n' +
+    '적용 범위 설명. '.repeat(100) + '\n외부 연동 확인은 남아 있음.';
+  assert(explanation.length > 1500 && explanation.length < 4000);
+  await writeFile(f.codexFile, [
+    { type: 'session_meta', payload: { cwd: f.root } },
+    codexMessage('user', '입력 검사 방식을 검토하자.'),
+    codexMessage('assistant', explanation, undefined, 'final_answer'),
+    codexMessage('user', '이 내용으로 정리해줘.'),
+  ].map(line).join(''));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  const item = listed.conversations.find(item => item.source === 'codex');
+  const preview = store.preview({ ...range, ids: [item.id] });
+  assert.match(preview.sources[0].text, /호환성: 기존 요청 형식은 유지하고 빈 입력만 별도 오류로 구분/);
+  assert.match(preview.sources[0].text, /외부 연동 확인은 남아 있음/);
+  assert.match(preview.sources[0].text, /이 내용으로 정리해줘/);
+  assert.equal(preview.sources[0].messageCount, 3);
+  assert(preview.characters <= 6000);
+});
+
+test('shortens long messages before dropping distinct intermediate work and keeps chronological order', async (t) => {
+  const f = await fixture(t);
+  const messages = Array.from({ length: 9 }, (_, index) => codexMessage('assistant',
+    `변경 ${index}: 입력 조건 ${index}을 검토함.\n` + '판단 이유와 적용 범위 설명. '.repeat(36) + `\n제약 ${index}: 외부 확인은 남아 있음.`,
+    `2026-11-02T02:${String(index + 1).padStart(2, '0')}:00Z`, 'final_answer'));
+  await writeFile(f.codexFile, [
+    { type: 'session_meta', payload: { cwd: f.root } },
+    codexMessage('user', '입력 변경의 범위와 이유를 검토하자.'), ...messages,
+  ].map(line).join(''));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  const item = listed.conversations.find(item => item.source === 'codex');
+  const preview = store.preview({ ...range, ids: [item.id] });
+  const source = preview.sources[0];
+  assert.equal(source.messageCount, 10);
+  for (let index = 0; index < 9; index++) {
+    assert(source.text.includes(`변경 ${index}:`));
+    assert(source.text.includes(`제약 ${index}:`));
+    if (index) assert(source.text.indexOf(`변경 ${index - 1}:`) < source.text.indexOf(`변경 ${index}:`));
+  }
+  assert(source.truncated);
+  assert(preview.characters <= 6000);
+});
+
+test('larger excerpts still redact before clipping and never split emoji at excerpt boundaries', async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.codexFile, [
+    { type: 'session_meta', payload: { cwd: f.root } },
+    codexMessage('user', '긴 설명 발췌를 확인하자.'),
+    codexMessage('assistant', '😀'.repeat(1400) +
+      '\nAPI_KEY=fixture-expanded-private\n~~~js\nfixture-expanded-code\n~~~\n' +
+      '😀'.repeat(1400) + '\n외부 검증은 수행하지 않음.', undefined, 'final_answer'),
+  ].map(line).join(''));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  const item = listed.conversations.find(item => item.source === 'codex');
+  const preview = store.preview({ ...range, ids: [item.id] });
+  const source = preview.sources[0];
+  assert(source.truncated);
+  assert(source.text.length <= 4100);
+  assert.match(source.text, /외부 검증은 수행하지 않음/);
+  assert.doesNotMatch(source.text, /fixture-expanded-private|fixture-expanded-code/);
+  for (const point of source.text) assert(!/^[\uD800-\uDFFF]$/.test(point));
+});
+
+test('still drops messages when shortening cannot fit the budget and preserves the first question and latest reply', async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.codexFile, [
+    { type: 'session_meta', payload: { cwd: f.root } },
+    codexMessage('user', '첫 질문: 입력 검토'),
+    ...Array.from({ length: 30 }, (_, index) => codexMessage('assistant',
+      `응답 ${index}: ` + '짧은 검토 내용. '.repeat(30), undefined, 'final_answer')),
+  ].map(line).join(''));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  const item = listed.conversations.find(item => item.source === 'codex');
+  const preview = store.preview({ ...range, ids: [item.id] });
+  const source = preview.sources[0];
+  assert(source.truncated);
+  assert(source.messageCount < 31);
+  assert.match(source.text, /첫 질문: 입력 검토/);
+  assert.match(source.text, /응답 29:/);
+  assert(source.text.length <= 6000);
+});
+
+test('preview accepts twenty sessions across seven days without a total character cap but rejects twenty-one', async (t) => {
   const f = await fixture(t);
   const week = { start: range.start, end: '2026-11-08' };
   for (let index = 0; index < 21; index++)
@@ -357,7 +445,10 @@ test('preview accepts twenty sessions across seven days but rejects twenty-one a
   assert.equal(largeIds.length, 11);
   const largerPreview = store.preview({ ...week, ids: largeIds.slice(0, 6) });
   assert(largerPreview.characters > 30000 && largerPreview.characters <= 60000);
-  assert.throws(() => store.preview({ ...week, ids: largeIds }), /60,000자/);
+  const fullPreview = store.preview({ ...week, ids: largeIds });
+  assert(fullPreview.characters > 60000);
+  assert.equal(fullPreview.characters, large.conversations.filter(item => largeIds.includes(item.id)).reduce((sum, item) => sum + item.characters, 0));
+  assert.deepEqual(store.getSources(fullPreview.previewId, week), fullPreview.sources);
 });
 
 test('preview freezes exact data, expires, and cannot be replaced with paths or native IDs', async (t) => {
@@ -562,6 +653,121 @@ test('imports only visible main-session Claude Code messages with existing redac
   assert.deepEqual(store.getSources(preview.previewId, range), preview.sources);
 });
 
+test('ignored Claude records cannot discard or scope visible main-session messages', async (t) => {
+  for (const metadata of ['different session alias', 'child directory', 'outside directory', 'missing metadata']) {
+    await t.test(metadata, async (t) => {
+      const f = await fixture(t);
+      const child = join(f.root, 'child');
+      await mkdir(child);
+      const extra = metadata === 'different session alias'
+        ? { session_id: '22222222-2222-4222-8222-222222222222' }
+        : metadata === 'child directory' ? { cwd: child }
+          : metadata === 'outside directory' ? { cwd: f.base }
+            : { cwd: undefined, sessionId: undefined };
+      const ignored = [
+        claudeMessage(f.root, 'assistant', [{ type: 'tool_use', name: 'Read', input: { text: 'private tool input' } }], extra),
+        claudeMessage(f.root, 'user', [{ type: 'tool_result', content: 'private tool result' }], extra),
+        claudeMessage(f.root, 'assistant', [{ type: 'thinking', thinking: 'private reasoning' }], extra),
+        claudeMessage(f.root, 'assistant', 'private unfinished reply', { ...extra,
+          message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'text', text: 'private progress' }] } }),
+        claudeMessage(f.root, 'assistant', 'private incomplete reply', { ...extra,
+          message: { role: 'assistant', stop_reason: 'max_tokens', content: [{ type: 'text', text: 'private incomplete' }] } }),
+        claudeMessage(f.root, 'user', 'private tool wrapper', { ...extra, tool_use_result: {} }),
+        claudeMessage(f.root, 'assistant', 'private failed reply', { ...extra, isApiErrorMessage: true }),
+        claudeMessage(f.root, 'assistant', 'private aborted reply', { ...extra, aborted: true }),
+        claudeMessage(f.root, 'user', '<command-name>/clear</command-name>', extra),
+        claudeMessage(f.root, 'user', '   ', extra),
+      ];
+      await claudeFixture(f, ignored);
+      const store = createConversationStore(f);
+      assert.equal((await store.list(range)).conversations.filter(item => item.source === 'claude').length, 0);
+      await claudeFixture(f, [ignored[0],
+        claudeMessage(f.root, 'user', '업로드 입력 조건을 확인하자.'),
+        ...ignored,
+        claudeMessage(f.root, 'assistant', '빈 입력을 거부하는 기준을 검토함.'),
+        ...ignored,
+      ]);
+      const listed = await store.list(range);
+      const items = listed.conversations.filter(item => item.source === 'claude');
+      assert.equal(items.length, 1);
+      assert.equal(items[0].messageCount, 2);
+      assert.equal(items[0].project, '.');
+      assert.equal(items[0].title, '업로드 입력 조건을 확인하자.');
+      const preview = store.preview({ ...range, ids: [items[0].id] });
+      assert.match(preview.sources[0].text, /업로드 입력 조건을 확인하자/);
+      assert.match(preview.sources[0].text, /빈 입력을 거부하는 기준을 검토함/);
+      assert.doesNotMatch(JSON.stringify([listed, preview]), /private|command-name|22222222-2222|worklog-conversations-/);
+      assert.deepEqual(store.getSources(preview.previewId, range), preview.sources);
+    });
+  }
+});
+
+test('Claude transcript sessionId takes precedence over additional session_id metadata', async (t) => {
+  const f = await fixture(t);
+  for (const extra of [
+    { session_id: '22222222-2222-4222-8222-222222222222' },
+    { sessionId: undefined, session_id: nativeId },
+  ]) {
+    await claudeFixture(f, [
+      claudeMessage(f.root, 'user', '입력 조건을 검토하자.', extra),
+      claudeMessage(f.root, 'assistant', '빈 입력을 거부하는 기준을 논의함.', extra),
+    ]);
+    const store = createConversationStore(f);
+    const items = (await store.list(range)).conversations.filter(item => item.source === 'claude');
+    assert.equal(items.length, 1);
+    assert.equal(items[0].messageCount, 2);
+    const preview = store.preview({ ...range, ids: [items[0].id] });
+    assert.match(preview.sources[0].text, /빈 입력을 거부하는 기준을 논의함/);
+    assert.doesNotMatch(JSON.stringify(preview), /22222222-2222|11111111-1111/);
+  }
+});
+
+test('Claude working-directory changes split allowed projects without mixing their titles or messages', async (t) => {
+  const f = await fixture(t);
+  const api = join(f.root, 'api');
+  const web = join(f.root, 'web');
+  await Promise.all([mkdir(join(api, '.git'), { recursive: true }), mkdir(join(web, '.git'), { recursive: true })]);
+  await claudeFixture(f, [
+    claudeMessage(api, 'user', 'API 입력 조건을 검토하자.'),
+    claudeMessage(api, 'assistant', 'API의 빈 입력 처리 기준을 논의함.'),
+    claudeMessage(web, 'user', '웹 오류 안내를 검토하자.'),
+    claudeMessage(web, 'assistant', '웹의 오류 안내 문구를 논의함.'),
+    claudeMessage(api, 'assistant', 'API의 후속 확인 범위를 정리함.', { timestamp: '2026-11-03T02:00:00Z' }),
+  ]);
+  const store = createConversationStore(f);
+  for (const selected of [range, { ...range, repositories: ['api', 'web'] }]) {
+    const items = (await store.list(selected)).conversations.filter(item => item.source === 'claude');
+    assert.deepEqual(items.map(item => item.project), ['api', 'web']);
+    assert.deepEqual(items.map(item => item.title), ['API 입력 조건을 검토하자.', '웹 오류 안내를 검토하자.']);
+    assert.deepEqual(items.map(item => item.messageCount), [3, 2]);
+    for (const item of items) {
+      const preview = store.preview({ ...range, ids: [item.id] });
+      assert(preview.sources.every(source => source.project === item.project && source.title === item.title));
+      assert.match(JSON.stringify(preview.sources), item.project === 'api' ? /API의 후속 확인/ : /웹의 오류 안내/);
+      assert.doesNotMatch(JSON.stringify(preview.sources), item.project === 'api' ? /웹/ : /API/);
+      assert.deepEqual(store.getSources(preview.previewId, range), preview.sources);
+    }
+    assert.deepEqual(store.preview({ ...range, ids: [items[0].id] }).sources.map(source => source.date), [range.start, '2026-11-03']);
+  }
+  assert.equal((await store.list({ ...range, repositories: ['api'] })).conversations.filter(item => item.source === 'claude').length, 0);
+});
+
+test('split Claude projects keep the existing 200-item conversation-index limit', async (t) => {
+  const f = await fixture(t);
+  const directories = Array.from({ length: 201 }, (_, index) => join(f.root, `project-${index}`));
+  await Promise.all(directories.map(path => mkdir(path)));
+  await claudeFixture(f, directories.map(cwd => claudeMessage(cwd, 'user', '입력 조건을 검토하자.')));
+  await appendFile(f.codexFile, '\n');
+  await appendFile(f.kiroFile, '\n');
+  const result = await createConversationStore(f).list(range);
+  assert.equal(result.conversations.length, 200);
+  const claude = result.conversations.filter(item => item.source === 'claude');
+  assert.equal(claude.length, 198);
+  assert(claude.every(item => item.messageCount === 1));
+  assert.equal(new Set(claude.map(item => item.project)).size, 198);
+  assert(result.warnings.some(warning => /목록.*200/.test(warning)));
+});
+
 test('Claude discovery checks recorded working directories and KST boundaries instead of project folder names', async (t) => {
   const f = await fixture(t);
   const project = join(f.root, 'api');
@@ -593,7 +799,9 @@ test('Claude imports reject escaped, mixed-workspace and mismatched sessions and
   const mismatchedId = '44444444-4444-4444-8444-444444444444';
   await claudeFixture(f, [claudeMessage(f.root, 'user', 'private wrong session')], mismatchedId);
   const aliasId = '66666666-6666-4666-8666-666666666666';
-  await claudeFixture(f, [claudeMessage(f.root, 'user', 'private wrong alias', { sessionId: aliasId, session_id: nativeId })], aliasId);
+  await claudeFixture(f, [claudeMessage(f.root, 'user', 'private wrong canonical session', { sessionId: nativeId, session_id: aliasId })], aliasId);
+  const nullId = '77777777-7777-4777-8777-777777777777';
+  await claudeFixture(f, [claudeMessage(f.root, 'user', 'private null canonical session', { sessionId: null, session_id: nullId })], nullId);
   await symlink(valid.path, join(valid.directory, '55555555-5555-4555-8555-555555555555.jsonl'));
   await mkdir(join(valid.directory, nativeId, 'subagents'), { recursive: true });
   await writeFile(join(valid.directory, nativeId, 'subagents', nativeId + '.jsonl'), line(claudeMessage(f.root, 'user', 'private nested agent')));

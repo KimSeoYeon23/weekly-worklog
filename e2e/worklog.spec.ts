@@ -598,30 +598,47 @@ async function mockConversations(page: Page) {
   });
 }
 
-test('conversation selection permits twenty sessions, blocks the twenty-first and previews the chosen set', async ({ page }) => {
-  await setup(page, false, true);
-  const conversations = Array.from({ length: 21 }, (_, index) => ({
-    id: index.toString(16).padStart(32, '0'), source: 'codex', project: 'api',
-    title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: 10, messageCount: 1, truncated: false,
-  }));
-  await page.route('**/api/conversations', route => route.fulfill({ json: { conversations, warnings: [] } }));
-  await page.route('**/api/conversations/preview', route => {
-    expect(route.request().postDataJSON().ids).toEqual(conversations.slice(0, 20).map(item => item.id));
-    const sources = conversations.slice(0, 20).map(item => ({ ...conversationSources[0], title: item.title, text: '검토 내용 '.repeat(500) }));
-    return route.fulfill({ json: { previewId: 'f'.repeat(32), sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) } });
+for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 }]) {
+  test(`conversation previews above 60000 characters allow generation and keep selection limits at ${viewport.width}px`, async ({ page }) => {
+    await setup(page, false, true);
+    await page.setViewportSize(viewport);
+    const conversations = Array.from({ length: 21 }, (_, index) => ({
+      id: index.toString(16).padStart(32, '0'), source: 'codex', project: 'api',
+      title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: 6000, messageCount: 1, truncated: false,
+    }));
+    await page.route('**/api/conversations', route => route.fulfill({ json: { conversations, warnings: [] } }));
+    await page.route('**/api/conversations/preview', route => {
+      expect(route.request().postDataJSON().ids).toEqual(conversations.slice(0, 20).map(item => item.id));
+      const sources = conversations.slice(0, 20).map(item => ({ ...conversationSources[0], title: item.title, text: '검토 내용 '.repeat(1000) }));
+      return route.fulfill({ json: { previewId: 'f'.repeat(32), sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) } });
+    });
+    let calls = 0;
+    await page.route('**/api/generate', route => {
+      calls++;
+      expect(route.request().postDataJSON()).toEqual({
+        start: '2026-11-02', end: '2026-11-06', commits: [], notes: {}, conversationPreviewId: 'f'.repeat(32),
+      });
+      return route.fulfill({ json: aiResult });
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: '대화 불러오기', exact: true }).click();
+    const choices = page.getByRole('group', { name: '가져올 AI 대화 선택' }).getByRole('checkbox');
+    for (let index = 0; index < 20; index++) await choices.nth(index).check();
+    await expect(page.getByText('20 / 20개 선택', { exact: true })).toBeVisible();
+    await choices.nth(20).click();
+    await expect(choices.nth(20)).not.toBeChecked();
+    await expect(page.locator('#message')).toContainText('20개까지');
+    await page.getByRole('button', { name: '선택한 대화 미리보기' }).click();
+    await expect(page.locator('#conversation-status')).toContainText('120,000자의 대화 자료를 준비했어요.');
+    await expect(page.getByRole('region', { name: '전송할 대화 미리보기' }).locator('article')).toHaveCount(20);
+    await expect(page.locator('#ai-generate-button')).toBeEnabled();
+    expect(calls).toBe(0);
+    await page.screenshot({ path: `artifacts/conversation-large-preview-${viewport.width}.png`, fullPage: true });
+    await page.locator('#ai-generate-button').click();
+    await expect(page.locator('#preview-content')).toContainText('요청 처리 개선');
+    expect(calls).toBe(1);
   });
-  await page.goto('/');
-  await page.getByRole('button', { name: '대화 불러오기', exact: true }).click();
-  const choices = page.getByRole('group', { name: '가져올 AI 대화 선택' }).getByRole('checkbox');
-  for (let index = 0; index < 20; index++) await choices.nth(index).check();
-  await expect(page.getByText('20 / 20개 선택', { exact: true })).toBeVisible();
-  await choices.nth(20).click();
-  await expect(choices.nth(20)).not.toBeChecked();
-  await expect(page.locator('#message')).toContainText('20개까지');
-  await page.getByRole('button', { name: '선택한 대화 미리보기' }).click();
-  await expect(page.locator('#conversation-status')).toContainText('60,000자의 대화 자료를 준비했어요.');
-  await expect(page.getByRole('region', { name: '전송할 대화 미리보기' }).locator('article')).toHaveCount(20);
-});
+}
 
 test('local conversations require explicit preview and send only its reference without persisting transcripts', async ({
   page,
@@ -972,6 +989,7 @@ test('AI provider failure and malformed replies preserve the edited draft', asyn
     saved,
   );
   let malformed = false;
+  let providerStatus = 502;
   let providerError = 'OpenAI 응답을 확인하지 못했어요.';
   await page.route('**/api/generate', (route) =>
     malformed
@@ -982,7 +1000,7 @@ test('AI provider failure and malformed replies preserve the edited draft', asyn
           },
         })
       : route.fulfill({
-          status: 502,
+          status: providerStatus,
           json: { error: providerError },
         }),
   );
@@ -999,6 +1017,28 @@ test('AI provider failure and malformed replies preserve the edited draft', asyn
   await expect(page.locator('#message')).toContainText(providerError);
   await expect(page.locator('#generation-dialog')).not.toBeVisible();
   await expect(page.locator('#preview-content')).toContainText('저장된 초안');
+  providerStatus = 504;
+  providerError = 'AI 응답 시간이 초과됐어요. 기존 초안은 유지됩니다.';
+  await page.locator('#ai-generate-button').click();
+  await expect(page.locator('#message')).toContainText(providerError);
+  await expect(page.locator('#generation-dialog')).not.toBeVisible();
+  await expect(page.locator('#preview-content')).toContainText('저장된 초안');
+  providerStatus = 502;
+  providerError = 'AI 초안이 한국어로 작성되지 않았어요. 기존 초안은 유지됩니다.';
+  await page.locator('#ai-generate-button').click();
+  await expect(page.locator('#message')).toContainText(providerError);
+  await expect(page.locator('#generation-dialog')).not.toBeVisible();
+  await expect(page.locator('#preview-content')).toContainText('저장된 초안');
+  for (const error of [
+    'AI가 이슈로 분류한 대화의 설명·본문 근거를 빠뜨렸어요. 기존 초안은 유지됩니다.',
+    'AI가 하루 업무 한도(10개)를 넘겼어요. 기존 초안은 유지됩니다.',
+  ]) {
+    providerError = error;
+    await page.locator('#ai-generate-button').click();
+    await expect(page.locator('#message')).toContainText(error);
+    await expect(page.locator('#generation-dialog')).not.toBeVisible();
+    await expect(page.locator('#preview-content')).toContainText('저장된 초안');
+  }
   malformed = true;
   await page.locator('#ai-generate-button').click();
   await expect(page.locator('#message')).toContainText(

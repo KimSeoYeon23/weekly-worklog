@@ -7,7 +7,6 @@ import type {
 } from '../src/types';
 export const MAX_CONVERSATIONS: number;
 export const MAX_CONVERSATION_SOURCES: number;
-export const MAX_CONVERSATION_CHARACTERS: number;
 export function shiftDate(date: string, days: number): string;
 export function kstDate(value?: Date | string): string;
 export function weekRange(now?: Date): Range;

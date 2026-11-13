@@ -1,5 +1,5 @@
 import {
-  requireValue, validateRange, MAX_CONVERSATION_SOURCES, MAX_CONVERSATION_CHARACTERS,
+  requireValue, validateRange, MAX_CONVERSATION_SOURCES,
 } from '../public/core.mjs';
 import type {
   Bootstrap,
@@ -292,7 +292,7 @@ export function parseConversationPreview(
       value.sources.length <= MAX_CONVERSATION_SOURCES &&
       value.sources.every(conversationSource) &&
       value.sources.every((item) => dates.includes(item.date)) &&
-      positiveInteger(value.characters, MAX_CONVERSATION_CHARACTERS) &&
+      positiveInteger(value.characters, Number.MAX_SAFE_INTEGER) &&
       value.sources.reduce((sum, item) => sum + item.text.length, 0) ===
         value.characters,
     '대화 미리보기 응답을 확인하지 못했어요. 다시 확인해주세요.',

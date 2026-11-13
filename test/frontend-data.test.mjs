@@ -11,6 +11,7 @@ const { outputFiles } = await build({
   format: 'esm',
 });
 const {
+  api,
   parseDraft,
   parseBootstrap,
   parseCollection,
@@ -28,6 +29,27 @@ const {
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 );
 const range = { start: '2026-11-02', end: '2026-11-06' };
+
+test('AI API calls can outlast three minutes while ordinary requests retain their shorter deadline', async (t) => {
+  let deadline;
+  let controller;
+  t.mock.method(AbortSignal, 'timeout', delay => {
+    deadline = delay;
+    controller = new AbortController();
+    return controller.signal;
+  });
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const elapsed = path === '/api/collect' ? 179000 : 200000;
+    if (deadline <= elapsed) controller.abort(new DOMException('fixture-timeout', 'TimeoutError'));
+    options.signal.throwIfAborted();
+    assert.equal(options.credentials, 'same-origin');
+    return Response.json({ complete: true });
+  });
+  for (const path of ['/api/generate', '/api/summarize'])
+    assert.deepEqual(await api(path, {}), { complete: true });
+  assert.deepEqual(await api('/api/collect', {}), { complete: true });
+  assert.equal(deadline, 180000);
+});
 const commit = {
   date: range.start,
   repository: 'api',
@@ -306,10 +328,12 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
   }));
   const largerPreview = { ...preview, sources: largerSources, characters: 60000 };
   assert.equal(parseConversationPreview(largerPreview, week).characters, 60000);
-  assert.throws(() => parseConversationPreview({ ...largerPreview,
+  assert.equal(parseConversationPreview({ ...largerPreview,
     characters: 60001,
     sources: largerSources.map((item, index) => index === 0 ? { ...item, text: item.text + '가' } : item),
-  }, week));
+  }, week).characters, 60001);
+  const maximumSources = sources.map(item => ({ ...item, text: '가'.repeat(6000) }));
+  assert.equal(parseConversationPreview({ ...preview, sources: maximumSources, characters: 840000 }, week).characters, 840000);
   for (const change of [
     { id: '../file' },
     { source: 'other' },
@@ -326,7 +350,7 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
   for (const change of [
     { previewId: 'bad' },
     { sources: [] },
-    { characters: 60001 },
+    ...[0, -1, 1.5, Infinity, NaN, '40', preview.characters + 1].map(characters => ({ characters })),
     { sources: [{ ...source, date: '2026-11-09' }] },
     { sources: [{ ...source, text: 'x'.repeat(6001) }] },
   ])

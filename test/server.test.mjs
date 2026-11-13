@@ -322,12 +322,11 @@ test('AI generation requires session and exact origin before any paid external r
               {
                 type: 'output_text',
                 text: JSON.stringify({
-                  conversationIssues: [],
                   tasks: [
                     {
                       date: '2026-11-02',
                       title: '파서 수정',
-                      issueIds: [],
+                      issues: [],
                       verificationIds: [],
                       remainingDetails: [],
                       solutions: [
@@ -545,18 +544,11 @@ test('local conversation preview is protected, costs no model call and freezes r
               {
                 type: 'output_text',
                 text: JSON.stringify({
-                  conversationIssues: [
-                    {
-                      sourceId: 'a0',
-                      text: '빈 입력 처리 중 작업이 중단됨.',
-                      evidenceId: 'a0:e0',
-                    },
-                  ],
                   tasks: [
                     {
                       date: '2026-11-02',
                       title: '입력 오류 처리 논의',
-                      issueIds: ['a0'],
+                      issues: [{ sourceId: 'a0', summaries: [{ text: '빈 입력 처리 중 작업이 중단됨.', evidenceId: 'a0:e0' }] }],
                       verificationIds: [],
                       solutions: [{ sourceIds: ['a0'], workDetails: ['빈 입력을 구분하는 검사 방안을 논의함.'], remainingDetails: ['외부 동작 확인이 남아 있음.'] }],
                       remainingDetails: [],
@@ -660,7 +652,11 @@ test('Claude HTTP flow freezes local excerpts and generates with Claude Code ref
   const file = join(project, native + '.jsonl');
   const range = { start: '2026-11-02', end: '2026-11-06' };
   const record = { type: 'user', cwd: root, sessionId: native, timestamp: '2026-11-02T02:00:00Z', message: { role: 'user', content: '빈 입력 처리 검토' } };
-  await writeFile(file, JSON.stringify(record) + '\n');
+  const ignored = { ...record, type: 'assistant', cwd: project,
+    session_id: '22222222-2222-4222-8222-222222222222',
+    message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'text', text: 'ignored-tool-fixture' }] },
+  };
+  await writeFile(file, [ignored, record, ignored].map(value => JSON.stringify(value) + '\n').join(''));
   let calls = 0;
   const server = createApp({ root,
     conversationOptions: { claudeRoot, codexRoot, kiroRoot, listKiroSessions: async () => [] },
@@ -670,9 +666,9 @@ test('Claude HTTP flow freezes local excerpts and generates with Claude Code ref
       const sources = JSON.parse(JSON.parse(options.body).input[1].content).sources;
       assert.equal(sources[0].source, 'claude');
       assert.match(sources[0].evidence[0].text, /빈 입력 처리 검토/);
-      assert.doesNotMatch(JSON.stringify(sources), /changed-after-preview|fixture-claude-source/);
+      assert.doesNotMatch(JSON.stringify(sources), /changed-after-preview|fixture-claude-source|ignored-tool-fixture/);
       return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
-        conversationIssues: [], tasks: [{ date: range.start, title: '입력 처리 검토', issueIds: [], solutions: [{ sourceIds: ['a0'], workDetails: ['빈 입력 처리 방안을 검토함.'], remainingDetails: [] }], verificationIds: [], remainingDetails: [] }],
+        tasks: [{ date: range.start, title: '입력 처리 검토', issues: [], solutions: [{ sourceIds: ['a0'], workDetails: ['빈 입력 처리 방안을 검토함.'], remainingDetails: [] }], verificationIds: [], remainingDetails: [] }],
       }) }] }] });
     },
   });
@@ -695,7 +691,7 @@ test('Claude HTTP flow freezes local excerpts and generates with Claude Code ref
   assert.equal(listed.conversations[0].source, 'claude');
   const preview = await (await post('/api/conversations/preview', { ...range, ids: [listed.conversations[0].id] })).json();
   assert.equal(calls, 0);
-  assert.doesNotMatch(JSON.stringify(preview), /11111111-1111|fixture-project/);
+  assert.doesNotMatch(JSON.stringify(preview), /11111111-1111|fixture-project|ignored-tool-fixture/);
   await writeFile(file, JSON.stringify({ ...record, message: { role: 'user', content: 'changed-after-preview' } }) + '\n');
   const response = await post('/api/generate', { ...range, commits: [], notes: {}, conversationPreviewId: preview.previewId });
   assert.equal(response.status, 200);
@@ -725,7 +721,7 @@ test('daily and weekly HTTP generation redact source fields after authorization 
     requests.push(JSON.parse(body.input[1].content).sources);
     const value = body.text.format.name === 'weekly_summary'
       ? { work: [{ text: '입력 처리를 보완함', sourceIds: ['d0'] }], results: [], remaining: [] }
-      : { tasks: [{ date: '2026-11-02', title: '입력 처리 보완', issueIds: [], solutions: [{ sourceIds: ['c0'], workDetails: ['입력 처리를 보완함'], remainingDetails: [] }, { sourceIds: ['n0', 'n1'], workDetails: [], remainingDetails: [] }], verificationIds: [], remainingDetails: [] }], conversationIssues: [] };
+      : { tasks: [{ date: '2026-11-02', title: '입력 처리 보완', issues: [], solutions: [{ sourceIds: ['c0'], workDetails: ['입력 처리를 보완함'], remainingDetails: [] }, { sourceIds: ['n0', 'n1'], workDetails: [], remainingDetails: [] }], verificationIds: [], remainingDetails: [] }] };
     return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(value) }] }] });
   } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

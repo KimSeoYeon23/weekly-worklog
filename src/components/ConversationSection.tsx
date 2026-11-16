@@ -97,7 +97,7 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
                         .replace('-', '.')}{' '}
                       · 메시지 {item.messageCount}개 ·{' '}
                       {item.characters.toLocaleString()}자
-                      {item.truncated ? ' · 일부 발췌' : ''}
+                      {item.truncated ? ' · 일부 내용 제외' : ''}
                     </small>
                   </span>
                 </label>
@@ -158,7 +158,7 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
               </h4>
               <small>
                 {item.messageCount}개 메시지
-                {item.truncated ? ' · 긴 내용 일부 발췌' : ''}
+                {item.truncated ? ' · 일부 내용 제외' : ''}
               </small>
               <p className="conversation-transcript">{item.text}</p>
             </article>

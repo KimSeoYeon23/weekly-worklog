@@ -233,7 +233,7 @@ const conversationFields = (value: Record<string, unknown>) =>
   value.title.trim().length > 0 &&
   value.title.length <= 80 &&
   !/[\x00-\x1f\x7f]/.test(value.title) &&
-  positiveInteger(value.messageCount, 10000) &&
+  positiveInteger(value.messageCount, Number.MAX_SAFE_INTEGER) &&
   typeof value.truncated === 'boolean';
 function conversationItem(value: unknown): value is ConversationItem {
   return (
@@ -244,7 +244,7 @@ function conversationItem(value: unknown): value is ConversationItem {
     value.dates.length > 0 &&
     value.dates.length <= 7 &&
     new Set(value.dates).size === value.dates.length &&
-    positiveInteger(value.characters, 42000)
+    positiveInteger(value.characters, Number.MAX_SAFE_INTEGER)
   );
 }
 function conversationSource(value: unknown): value is ConversationSource {
@@ -253,8 +253,7 @@ function conversationSource(value: unknown): value is ConversationSource {
     conversationFields(value) &&
     typeof value.date === 'string' &&
     typeof value.text === 'string' &&
-    value.text.trim().length > 0 &&
-    value.text.length <= 6000
+    value.text.trim().length > 0
   );
 }
 export function parseConversations(

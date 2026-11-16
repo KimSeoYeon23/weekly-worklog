@@ -1078,7 +1078,7 @@ test('work-detail validation identifies the failure without exposing response co
   }
 });
 
-test('conversation generation accepts more than 60000 total characters and still rejects oversized daily excerpts', async () => {
+test('conversation generation preserves full daily texts beyond the former individual and total limits', async () => {
   const sources = Array.from({ length: 14 }, (_, index) => ({
     source: 'kiro', project: 'project', title: '입력 조건 검토',
     date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
@@ -1095,6 +1095,7 @@ test('conversation generation accepts more than 60000 total characters and still
     fetchImpl: async (_url, options) => {
       calls++;
       const sent = JSON.parse(JSON.parse(options.body).input[1].content).sources;
+      for (const [index, item] of sent.entries()) assert.equal(item.evidence.map(part => part.text).join(''), sources[index].text);
       assert.equal(sent.flatMap(item => item.evidence).reduce((sum, part) => sum + part.text.length, 0),
         sources.reduce((sum, item) => sum + item.text.length, 0));
       return Response.json(completed(tasks));
@@ -1105,9 +1106,12 @@ test('conversation generation accepts more than 60000 total characters and still
   sources[0].text += '가';
   assert.equal((await generator.generate(input)).entries.length, 7);
   assert.equal(calls, 2);
-  sources[0].text = '가'.repeat(6001);
+  sources[0].text = '첫 작업. ' + '가'.repeat(21600) + '중간 판단 보존. ' + '나'.repeat(21600) + '마지막 작업.';
+  assert.equal((await generator.generate(input)).entries.length, 7);
+  assert.equal(calls, 3);
+  sources[0].text = ' ';
   await assert.rejects(() => generator.generate(input), error => error.status === 400 && /미리보기 자료/.test(error.message));
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 });
 
 test('twenty conversations across a full week support 140 daily sources and 420 distinct problem summaries', async () => {

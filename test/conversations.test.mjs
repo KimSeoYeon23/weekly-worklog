@@ -330,7 +330,7 @@ test('excludes Markdown fence variants and keeps legacy final messages without p
   assert.doesNotMatch(text, /private/);
 });
 
-test('preserves the middle of detailed explanations and their follow-up messages within the daily budget', async (t) => {
+test('preserves detailed explanations and their follow-up messages', async (t) => {
   const f = await fixture(t);
   const explanation = '입력 검사 배경 설명. '.repeat(150) +
     '\n호환성: 기존 요청 형식은 유지하고 빈 입력만 별도 오류로 구분하기로 논의함.\n' +
@@ -353,7 +353,7 @@ test('preserves the middle of detailed explanations and their follow-up messages
   assert(preview.characters <= 6000);
 });
 
-test('shortens long messages before dropping distinct intermediate work and keeps chronological order', async (t) => {
+test('preserves every long message without shortening and keeps chronological order', async (t) => {
   const f = await fixture(t);
   const messages = Array.from({ length: 9 }, (_, index) => codexMessage('assistant',
     `변경 ${index}: 입력 조건 ${index}을 검토함.\n` + '판단 이유와 적용 범위 설명. '.repeat(36) + `\n제약 ${index}: 외부 확인은 남아 있음.`,
@@ -369,20 +369,21 @@ test('shortens long messages before dropping distinct intermediate work and keep
   const source = preview.sources[0];
   assert.equal(source.messageCount, 10);
   for (let index = 0; index < 9; index++) {
-    assert(source.text.includes(`변경 ${index}:`));
-    assert(source.text.includes(`제약 ${index}:`));
+    assert(source.text.includes(messages[index].payload.content[0].text));
     if (index) assert(source.text.indexOf(`변경 ${index - 1}:`) < source.text.indexOf(`변경 ${index}:`));
   }
-  assert(source.truncated);
-  assert(preview.characters <= 6000);
+  assert.equal(source.truncated, false);
+  assert(preview.characters > 6000);
+  assert.equal(item.characters, preview.characters);
+  assert.deepEqual(store.getSources(preview.previewId, range), preview.sources);
 });
 
-test('larger excerpts still redact before clipping and never split emoji at excerpt boundaries', async (t) => {
+test('long messages retain their middle and emoji while redacting secrets and code', async (t) => {
   const f = await fixture(t);
   await writeFile(f.codexFile, [
     { type: 'session_meta', payload: { cwd: f.root } },
     codexMessage('user', '긴 설명 발췌를 확인하자.'),
-    codexMessage('assistant', '😀'.repeat(1400) +
+    codexMessage('assistant', '😀'.repeat(1400) + '\n중간 판단: 기존 요청과 호환되도록 결정함.\n' +
       '\nAPI_KEY=fixture-expanded-private\n~~~js\nfixture-expanded-code\n~~~\n' +
       '😀'.repeat(1400) + '\n외부 검증은 수행하지 않음.', undefined, 'final_answer'),
   ].map(line).join(''));
@@ -392,13 +393,15 @@ test('larger excerpts still redact before clipping and never split emoji at exce
   const preview = store.preview({ ...range, ids: [item.id] });
   const source = preview.sources[0];
   assert(source.truncated);
-  assert(source.text.length <= 4100);
+  assert(source.text.length > 5600);
+  assert.equal([...source.text].filter(point => point === '😀').length, 2800);
+  assert.match(source.text, /중간 판단: 기존 요청과 호환되도록 결정함/);
   assert.match(source.text, /외부 검증은 수행하지 않음/);
   assert.doesNotMatch(source.text, /fixture-expanded-private|fixture-expanded-code/);
   for (const point of source.text) assert(!/^[\uD800-\uDFFF]$/.test(point));
 });
 
-test('still drops messages when shortening cannot fit the budget and preserves the first question and latest reply', async (t) => {
+test('keeps every intermediate message beyond the former daily limit', async (t) => {
   const f = await fixture(t);
   await writeFile(f.codexFile, [
     { type: 'session_meta', payload: { cwd: f.root } },
@@ -411,11 +414,12 @@ test('still drops messages when shortening cannot fit the budget and preserves t
   const item = listed.conversations.find(item => item.source === 'codex');
   const preview = store.preview({ ...range, ids: [item.id] });
   const source = preview.sources[0];
-  assert(source.truncated);
-  assert(source.messageCount < 31);
+  assert.equal(source.truncated, false);
+  assert.equal(source.messageCount, 31);
   assert.match(source.text, /첫 질문: 입력 검토/);
   assert.match(source.text, /응답 29:/);
-  assert(source.text.length <= 6000);
+  for (let index = 0; index < 30; index++) assert(source.text.includes((`응답 ${index}: ` + '짧은 검토 내용. '.repeat(30)).trim()));
+  assert(source.text.length > 6000);
 });
 
 test('preview accepts twenty sessions across seven days without a total character cap but rejects twenty-one', async (t) => {
@@ -532,7 +536,24 @@ test('continues valid Codex records when Kiro is unavailable and bounds oversize
   );
 });
 
-test('recent bounded excerpts preserve first question and latest response and mark clipping', async (t) => {
+test('oversized JSONL lines remain excluded without losing later eligible messages', async (t) => {
+  const f = await fixture(t);
+  await appendFile(f.codexFile, [
+    codexMessage('user', 'fixture-oversized-line ' + '가'.repeat(512 * 1024)),
+    codexMessage('user', '읽기 한도 이후의 정상 설명을 보존함.'),
+  ].map(line).join(''));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  const item = listed.conversations.find(item => item.source === 'codex');
+  const source = store.preview({ ...range, ids: [item.id] }).sources[0];
+  assert(listed.warnings.some(warning => warning.includes('전체 확인하지 못했어요')));
+  assert.equal(source.messageCount, 3);
+  assert.equal(source.truncated, true);
+  assert.match(source.text, /읽기 한도 이후의 정상 설명을 보존함/);
+  assert.doesNotMatch(source.text, /fixture-oversized-line/);
+});
+
+test('Kiro conversations preserve all intermediate explanations without length clipping', async (t) => {
   const f = await fixture(t);
   await writeFile(
     f.kiroFile,
@@ -549,9 +570,11 @@ test('recent bounded excerpts preserve first question and latest response and ma
   const store = createConversationStore(f);
   const list = await store.list(range);
   const item = list.conversations.find((item) => item.source === 'kiro');
-  assert(item.truncated);
+  assert.equal(item.truncated, false);
   const { sources } = store.preview({ ...range, ids: [item.id] });
-  assert(sources[0].text.length <= 6000);
+  assert.equal(sources[0].messageCount, 17);
+  assert(sources[0].text.length > 6000);
+  for (let index = 0; index < 15; index++) assert(sources[0].text.includes(`중간 논의 ${index} ${'내용 '.repeat(600)}`.trim()));
   assert.match(sources[0].text, /최초 이슈 확인/);
   assert.match(sources[0].text, /마지막 수정 결과/);
 });
@@ -615,6 +638,24 @@ async function claudeFixture(f, messages, id = nativeId) {
   await writeFile(path, messages.map(line).join(''));
   return { directory, path };
 }
+
+test('Claude Code keeps all 45 messages and their complete work explanations beyond 42000 characters', async (t) => {
+  const f = await fixture(t);
+  const texts = Array.from({ length: 45 }, (_, index) =>
+    `작업 ${index}: ` + '작업 배경과 적용 조건을 검토함. '.repeat(index === 20 ? 250 : 45) + `후속 확인 ${index}.`);
+  await claudeFixture(f, texts.map((text, index) => claudeMessage(f.root, index % 2 ? 'assistant' : 'user', text)));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  const item = listed.conversations.find(item => item.source === 'claude');
+  const preview = store.preview({ ...range, ids: [item.id] });
+  const source = preview.sources[0];
+  assert.equal(source.messageCount, 45);
+  assert.equal(source.truncated, false);
+  assert(preview.characters > 42000);
+  for (const text of texts) assert(source.text.includes(text));
+  assert.equal(item.characters, preview.characters);
+  assert.deepEqual(store.getSources(preview.previewId, range), preview.sources);
+});
 
 test('imports only visible main-session Claude Code messages with existing redaction and frozen previews', async (t) => {
   const f = await fixture(t);

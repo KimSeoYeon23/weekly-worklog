@@ -600,16 +600,20 @@ async function mockConversations(page: Page) {
 
 for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 }]) {
   test(`conversation previews above 60000 characters allow generation and keep selection limits at ${viewport.width}px`, async ({ page }) => {
+    // Selecting 20 conversations and capturing the full preview exceeds the default 30 seconds.
+    test.setTimeout(60_000);
     await setup(page, false, true);
     await page.setViewportSize(viewport);
+    const longText = '첫 작업. ' + '가'.repeat(21600) + '중간 작업 보존. ' + '나'.repeat(21600) + '마지막 작업.';
+    const texts = Array.from({ length: 20 }, (_, index) => index === 0 ? longText : '검토 내용 '.repeat(1000));
     const conversations = Array.from({ length: 21 }, (_, index) => ({
       id: index.toString(16).padStart(32, '0'), source: 'codex', project: 'api',
-      title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: 6000, messageCount: 1, truncated: false,
+      title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: texts[index]?.length ?? 6000, messageCount: 1, truncated: false,
     }));
     await page.route('**/api/conversations', route => route.fulfill({ json: { conversations, warnings: [] } }));
     await page.route('**/api/conversations/preview', route => {
       expect(route.request().postDataJSON().ids).toEqual(conversations.slice(0, 20).map(item => item.id));
-      const sources = conversations.slice(0, 20).map(item => ({ ...conversationSources[0], title: item.title, text: '검토 내용 '.repeat(1000) }));
+      const sources = conversations.slice(0, 20).map((item, index) => ({ ...conversationSources[0], title: item.title, text: texts[index] }));
       return route.fulfill({ json: { previewId: 'f'.repeat(32), sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) } });
     });
     let calls = 0;
@@ -629,8 +633,9 @@ for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 
     await expect(choices.nth(20)).not.toBeChecked();
     await expect(page.locator('#message')).toContainText('20개까지');
     await page.getByRole('button', { name: '선택한 대화 미리보기' }).click();
-    await expect(page.locator('#conversation-status')).toContainText('120,000자의 대화 자료를 준비했어요.');
+    await expect(page.locator('#conversation-status')).toContainText(`${texts.reduce((sum, text) => sum + text.length, 0).toLocaleString()}자의 대화 자료를 준비했어요.`);
     await expect(page.getByRole('region', { name: '전송할 대화 미리보기' }).locator('article')).toHaveCount(20);
+    await expect(page.locator('.conversation-transcript').first()).toHaveText(longText);
     await expect(page.locator('#ai-generate-button')).toBeEnabled();
     expect(calls).toBe(0);
     await page.screenshot({ path: `artifacts/conversation-large-preview-${viewport.width}.png`, fullPage: true });

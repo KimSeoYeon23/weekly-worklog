@@ -281,7 +281,7 @@ test('weekly summary boundaries preserve separate saved summaries and detect cha
   assert.deepEqual(parseDraft(JSON.stringify(saved), range), saved);
 });
 
-test('conversation API parsing accepts only bounded in-range previews and opaque references', () => {
+test('conversation API parsing keeps long in-range previews and validates counts and opaque references', () => {
   const item = {
     id: 'a'.repeat(32),
     source: 'codex',
@@ -315,6 +315,12 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
     assert.deepEqual(parseConversationPreview({ ...preview, sources }, range).sources, sources);
   }
   assert.deepEqual(parseConversationPreview(preview, range), preview);
+  const longText = '처음 검토. ' + '가'.repeat(21600) + '중간 작업 보존. ' + '나'.repeat(21600) + '마지막 작업.';
+  const longSource = { ...source, text: longText, messageCount: 10001 };
+  const longPreview = { ...preview, sources: [longSource], characters: longText.length };
+  assert.deepEqual(parseConversationPreview(longPreview, range), longPreview);
+  const longItem = { ...item, characters: longText.length, messageCount: longSource.messageCount };
+  assert.deepEqual(parseConversations({ ...data, conversations: [longItem] }, range).conversations, [longItem]);
   const week = { start: range.start, end: '2026-11-08' };
   const sources = Array.from({ length: 140 }, (_, index) => ({
     ...source, text: `대화 ${index}`, date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
@@ -339,6 +345,7 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
     { source: 'other' },
     { dates: ['2026-11-09'] },
     { characters: -1 },
+    ...[0, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, '2'].map(messageCount => ({ messageCount })),
     { project: '../outside' },
   ])
     assert.throws(() =>
@@ -352,7 +359,9 @@ test('conversation API parsing accepts only bounded in-range previews and opaque
     { sources: [] },
     ...[0, -1, 1.5, Infinity, NaN, '40', preview.characters + 1].map(characters => ({ characters })),
     { sources: [{ ...source, date: '2026-11-09' }] },
-    { sources: [{ ...source, text: 'x'.repeat(6001) }] },
+    { sources: [{ ...source, text: '' }] },
+    { sources: [{ ...source, text: ' ' }] },
+    { sources: [{ ...source, text: 6001 }] },
   ])
     assert.throws(() =>
       parseConversationPreview({ ...preview, ...change }, range),

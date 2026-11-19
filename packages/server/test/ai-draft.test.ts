@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDraftGenerator } from '../src/ai-draft.ts';
+import { createDraftGenerator, parseContextWindow } from '../src/ai-draft.ts';
 import type { StatusError } from '@weekly-worklog/shared';
 import type { ProviderRequest, Schema, SentInput, SentSource } from './provider-types.ts';
 
@@ -349,7 +349,7 @@ test('groups related repositories into a work unit with original source evidence
   assert.equal(requestBody.store, false);
   assert.equal(requestBody.text.format.strict, true);
   assert.equal(requestBody.text.format.type, 'json_schema');
-  assert.equal(requestBody.max_output_tokens, 12000);
+  assert.equal(requestBody.max_output_tokens, 40000);
   assert.doesNotMatch(
     JSON.stringify(requestBody.input),
     /fixture-secret|never-send/,
@@ -1771,4 +1771,111 @@ test('accepts exactly 350 sources and rejects 351 before any OpenAI request', as
   assert.equal(rejected.calls, 0);
   assert.equal(rejected.error!.status, 400);
   assert.match(rejected.error!.message, /최대 350개/);
+});
+
+test('OpenAI 400 details expose only code and param and detect oversized input', async () => {
+  const run = (body: string) => createDraftGenerator({ apiKey: 'fixture-secret',
+    fetchImpl: async () => new Response(body, { status: 400 }),
+  }).generate(payload).then(() => assert.fail('expected rejection'), (error: StatusError) => error);
+  const secret = 'sk-fixture0000000000000000';
+  const echoed = `${secret} 비공개 fixture 문장`;
+  let error = await run(JSON.stringify({ error: { message: `Input exceeds the context window of this model. ${echoed}`, code: null, param: null } }));
+  assert.equal(error.status, 502);
+  assert.match(error.message, /처리할 수 있는 길이를 넘었어요/);
+  assert.match(error.message, /기존 초안은 유지됩니다/);
+  assert.doesNotMatch(error.message, /sk-fixture|비공개/);
+  error = await run(JSON.stringify({ error: { message: 'x', code: 'context_length_exceeded' } }));
+  assert.match(error.message, /처리할 수 있는 길이를 넘었어요/);
+  error = await run(JSON.stringify({ error: { message: `Invalid value ${echoed}`, code: 'invalid_value', param: 'text.format' } }));
+  assert.equal(error.status, 502);
+  assert.match(error.message, /구조화 출력 설정을 확인해주세요\. \(OpenAI: code=invalid_value, param=text\.format\)/);
+  assert.doesNotMatch(error.message, /sk-fixture|비공개|Invalid value/);
+  error = await run(JSON.stringify({ error: { message: 'x', code: `bad code ${echoed}`, param: 'a'.repeat(65) } }));
+  assert.doesNotMatch(error.message, /OpenAI:|sk-fixture|비공개/);
+  for (const body of ['not json ' + echoed, '', '{"error":"text"}', 'null']) {
+    error = await run(body);
+    assert.equal(error.status, 502);
+    assert.match(error.message, /구조화 출력 설정을 확인해주세요\./);
+    assert.doesNotMatch(error.message, /OpenAI:|sk-fixture|비공개/);
+  }
+});
+
+test('OPENAI_CONTEXT_WINDOW counts exact input tokens first and blocks over-limit requests before generation', async () => {
+  const limit = 1050000;
+  // `contextWindow: null` checks the unset case the server also tolerates.
+  const run = (tokens: number, contextWindow: number | null = limit, countResponse?: Response) => {
+    const calls: { url: string; options: RequestInit | undefined; body: ProviderRequest }[] = [];
+    const generator = createDraftGenerator({ apiKey: 'fixture-secret', contextWindow: contextWindow as number,
+      fetchImpl: async (url, options) => {
+        calls.push({ url: url as string, options, body: (JSON.parse(options!.body as string) as ProviderRequest) });
+        if ((url as string).endsWith('/v1/responses/input_tokens'))
+          return countResponse ?? Response.json({ object: 'response.input_tokens', input_tokens: tokens });
+        return Response.json(completed());
+      },
+    });
+    return { calls, result: generator.generate(payload) };
+  };
+  // Under the limit: one count call, then the generation call with the same model, input and schema.
+  let { calls, result } = run(limit - 40000 - 1);
+  assert.equal((await result).taskCount, 1);
+  assert.deepEqual(calls.map(call => call.url), ['https://api.openai.com/v1/responses/input_tokens', 'https://api.openai.com/v1/responses']);
+  const [count, generation] = calls;
+  assert.deepEqual(count.body, { model: generation.body.model, input: generation.body.input, text: generation.body.text });
+  assert(!('store' in count.body) && !('max_output_tokens' in count.body));
+  assert.equal(count.options!.redirect, 'error');
+  assert.equal((count.options!.headers as Record<string, string>).Authorization, 'Bearer fixture-secret');
+  // Exactly at the limit is allowed.
+  ({ calls, result } = run(limit - 40000));
+  assert.equal((await result).taskCount, 1);
+  assert.equal(calls.length, 2);
+  // One token over: no generation call and the Korean error states both numbers.
+  ({ calls, result } = run(limit - 40000 + 1));
+  await assert.rejects(() => result, (error: StatusError) => error.status === 400 &&
+    /1,010,001토큰/.test(error.message) && /1,050,000토큰/.test(error.message) &&
+    /기존 초안은 유지됩니다/.test(error.message));
+  assert.deepEqual(calls.map(call => call.url), ['https://api.openai.com/v1/responses/input_tokens']);
+  // Failing or malformed count responses stop before generation without leaking the body.
+  for (const response of [
+    new Response('fixture-secret private-upstream-body', { status: 500 }),
+    new Response(JSON.stringify({ error: { message: 'private fixture sentence', code: 'invalid_value', param: 'input' } }), { status: 400 }),
+    Response.json({ object: 'response.input_tokens', input_tokens: 'many' }),
+    Response.json({ object: 'other', input_tokens: 1 }),
+    new Response('not json', { status: 200 }),
+  ]) {
+    ({ calls, result } = run(0, limit, response));
+    await assert.rejects(() => result, (error: StatusError) => error.status === 502 &&
+      /기존 초안은 유지됩니다|확인해주세요/.test(error.message) &&
+      !/fixture-secret|private/.test(error.message));
+    assert.equal(calls.length, 1);
+  }
+  ({ calls, result } = run(0, limit, new Response(JSON.stringify({ error: { message: 'x', code: 'invalid_value', param: 'input' } }), { status: 400 })));
+  await assert.rejects(() => result, (error: StatusError) => /code=invalid_value, param=input/.test(error.message));
+  // A network failure of the count request is not retried.
+  let attempts = 0;
+  await assert.rejects(() => createDraftGenerator({ apiKey: 'fixture', contextWindow: limit,
+    fetchImpl: async () => { attempts++; throw new Error('fixture-secret upstream'); },
+  }).generate(payload), (error: StatusError) => error.status === 502 && !/fixture-secret/.test(error.message));
+  assert.equal(attempts, 1);
+  // Unset window: no count call and one generation call, as before.
+  ({ calls, result } = run(0, null));
+  assert.equal((await result).taskCount, 1);
+  assert.deepEqual(calls.map(call => call.url), ['https://api.openai.com/v1/responses']);
+});
+
+test('summaries share the context-window check and OPENAI_CONTEXT_WINDOW is validated', async () => {
+  const urls: string[] = [];
+  const generator = createDraftGenerator({ apiKey: 'fixture', contextWindow: 100000,
+    fetchImpl: async url => {
+      urls.push(url as string);
+      return (url as string).endsWith('/input_tokens') ? Response.json({ object: 'response.input_tokens', input_tokens: 60001 }) : Response.json({});
+    },
+  });
+  await assert.rejects(() => generator.summarize({ start: payload.start, end: payload.end,
+    entries: [{ date: payload.start, markdown: '- 입력 처리 수정' }] }), (error: StatusError) => error.status === 400 && /60,001토큰/.test(error.message));
+  assert.deepEqual(urls, ['https://api.openai.com/v1/responses/input_tokens']);
+  assert.equal(parseContextWindow(undefined), undefined);
+  assert.equal(parseContextWindow(''), undefined);
+  assert.equal(parseContextWindow('1050000'), 1050000);
+  for (const value of ['0', '-5', '1.5', '1e6', 'abc', '1,050,000', '40000', '12345678901234'])
+    assert.throws(() => parseContextWindow(value), /OPENAI_CONTEXT_WINDOW/, value);
 });

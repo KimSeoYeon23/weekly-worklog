@@ -9,7 +9,7 @@ import {
   readCommitContexts,
 } from './git.ts';
 import { createNotion } from './notion.ts';
-import { createDraftGenerator } from './ai-draft.ts';
+import { createDraftGenerator, parseContextWindow } from './ai-draft.ts';
 import { createConversationStore } from './conversations.ts';
 import type { ConversationOptions } from './conversations.ts';
 import { requireValue, validateRange } from '@weekly-worklog/shared';
@@ -21,6 +21,7 @@ interface AppOptions {
   parentId?: string;
   openaiApiKey?: string;
   openaiModel?: string;
+  openaiContextWindow?: number;
   openaiFetch?: typeof fetch;
   notionFetch?: typeof fetch;
   conversationOptions?: Omit<ConversationOptions, 'root'>;
@@ -46,6 +47,7 @@ export function createApp({
   parentId,
   openaiApiKey,
   openaiModel,
+  openaiContextWindow,
   openaiFetch,
   notionFetch,
   conversationOptions,
@@ -59,6 +61,7 @@ export function createApp({
   const draftGenerator = createDraftGenerator({
     apiKey: openaiApiKey,
     model: openaiModel,
+    contextWindow: openaiContextWindow,
     fetchImpl: openaiFetch,
     loadCommitContexts: (commits, start, end) =>
       readCommitContexts(root, commits, start, end),
@@ -241,6 +244,7 @@ export function startServer() {
     parentId: process.env.NOTION_PARENT_PAGE_ID,
     openaiApiKey: process.env.OPENAI_API_KEY,
     openaiModel: process.env.OPENAI_MODEL || undefined,
+    openaiContextWindow: parseContextWindow(process.env.OPENAI_CONTEXT_WINDOW),
   });
   server.on('error', () => {
     console.error('서버를 시작하지 못했어요. 포트 사용 여부를 확인해주세요.');

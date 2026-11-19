@@ -130,6 +130,7 @@ type CheckedTask = {
 interface DraftGeneratorOptions {
   apiKey?: string;
   model?: string;
+  contextWindow?: number;
   fetchImpl?: typeof fetch;
   loadCommitContexts?: (
     commits: unknown,
@@ -776,14 +777,128 @@ function renderTasks(
   return { entries, taskCount: value.tasks.length };
 }
 
+const maxOutputTokens = 40000;
+const countTimeoutMs = 30000;
+
+// OPENAI_CONTEXT_WINDOW is optional: unset keeps the previous behavior (no token count request).
+export function parseContextWindow(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const text = String(value).trim();
+  requireValue(
+    /^[1-9][0-9]{0,11}$/.test(text) && Number(text) > maxOutputTokens,
+    `OPENAI_CONTEXT_WINDOW는 ${maxOutputTokens.toLocaleString('en-US')}보다 큰 토큰 수(정수)로 지정해주세요.`,
+  );
+  return Number(text);
+}
+
 export function createDraftGenerator({
   apiKey,
   model = 'gpt-5-mini',
+  contextWindow,
   fetchImpl = fetch,
   loadCommitContexts,
   loadConversationSources,
 }: DraftGeneratorOptions = {}) {
   let generating = false;
+  async function post(url: string, body: object, signal: AbortSignal): Promise<Response> {
+    try {
+      return await fetchImpl(url, {
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      const timedOut = signal.aborted || (error as Error | null)?.name === 'TimeoutError';
+      requireValue(
+        false,
+        timedOut
+          ? 'AI 응답 시간이 초과됐어요. 기존 초안은 유지됩니다.'
+          : 'OpenAI 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.',
+        timedOut ? 504 : 502,
+      );
+    }
+  }
+  async function requireOk(response: Response): Promise<void> {
+    const messages: Record<number, string> = {
+      400: 'OpenAI 모델과 구조화 출력 설정을 확인해주세요.',
+      401: 'OPENAI_API_KEY를 확인해주세요.',
+      403: 'OpenAI 프로젝트의 API 사용 권한을 확인해주세요.',
+      404: 'OPENAI_MODEL 이름과 접근 권한을 확인해주세요.',
+      429: 'OpenAI 사용 한도 또는 요청 제한을 확인하고 잠시 후 다시 시도해주세요.',
+    };
+    let detail = '';
+    let tooLong = false;
+    if (response.status === 400) {
+      // The message may echo request content: it is only read to detect an oversized input, never shown.
+      // Only short code/param tokens are exposed.
+      try {
+        // Unchecked provider fields; only short tokens and a string message are read.
+        const error = ((await response.json()) as {
+          error?: { code?: unknown; param?: unknown; message?: unknown };
+        } | null)?.error;
+        const token = (value: unknown): string | null =>
+          typeof value === 'string' && /^[A-Za-z0-9_.\-]{1,64}$/.test(value)
+            ? value
+            : null;
+        const code = token(error?.code);
+        const param = token(error?.param);
+        tooLong =
+          code === 'context_length_exceeded' ||
+          (typeof error?.message === 'string' &&
+            /context window/i.test(error.message));
+        const fields = [code && `code=${code}`, param && `param=${param}`].filter(Boolean);
+        if (fields.length) detail = ` (OpenAI: ${fields.join(', ')})`;
+      } catch {}
+    }
+    requireValue(
+      response.ok,
+      (tooLong &&
+        '선택한 자료가 AI 모델이 한 번에 처리할 수 있는 길이를 넘었어요. 대화 수를 줄이거나 기간을 나눠서 다시 시도해주세요. 기존 초안은 유지됩니다.') ||
+        (messages[response.status] && messages[response.status] + detail) ||
+        'OpenAI 요청이 실패했어요. 기존 초안은 유지됩니다.',
+      response.status === 429 ? 429 : 502,
+    );
+  }
+  // Exact input size from OpenAI, measured only after the user's generate click.
+  async function requireWithinContext(body: ProviderBody): Promise<void> {
+    const signal = AbortSignal.timeout(countTimeoutMs);
+    // The count endpoint takes the generation fields except store and max_output_tokens.
+    const { model: countModel, input, text } = body;
+    const response = await post(
+      'https://api.openai.com/v1/responses/input_tokens',
+      { model: countModel, input, text },
+      signal,
+    );
+    await requireOk(response);
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch (error) {
+      const timedOut = signal.aborted || (error as Error | null)?.name === 'TimeoutError';
+      requireValue(false, timedOut
+        ? 'AI 응답 시간이 초과됐어요. 기존 초안은 유지됩니다.'
+        : 'OpenAI 입력 크기 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.', timedOut ? 504 : 502);
+    }
+    requireValue(
+      record(data) &&
+        data.object === 'response.input_tokens' &&
+        Number.isSafeInteger(data.input_tokens) &&
+        (data.input_tokens as number) >= 0,
+      'OpenAI 입력 크기 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.',
+      502,
+    );
+    // input_tokens is a safe integer (checked above); this runs only when contextWindow is set.
+    const inputTokens = data.input_tokens as number;
+    requireValue(
+      inputTokens + maxOutputTokens <= contextWindow!,
+      `선택한 자료가 AI 모델의 처리 한도를 넘었어요. 입력 ${inputTokens.toLocaleString('ko-KR')}토큰 + 최대 출력 ${maxOutputTokens.toLocaleString('ko-KR')}토큰이 한도 ${contextWindow!.toLocaleString('ko-KR')}토큰보다 커요. 대화 수를 줄이거나 기간을 나눠서 다시 시도해주세요. 기존 초안은 유지됩니다.`,
+    );
+  }
   async function requestOutput(
     system: string,
     formatName: string,
@@ -810,11 +925,12 @@ export function createDraftGenerator({
     generating = true;
     try {
       if (prepareInput) await prepareInput();
+      // One body for both the count and the generation request, so they cannot drift.
       // `model` passed the format check above.
       const body: ProviderBody = {
         model: model as string,
         store: false,
-        max_output_tokens: 12000,
+        max_output_tokens: maxOutputTokens,
         input: [
           { role: 'system', content: system },
           { role: 'user', content: JSON.stringify(input, (_key, value) =>
@@ -832,42 +948,10 @@ export function createDraftGenerator({
           },
         },
       };
+      if (contextWindow) await requireWithinContext(body);
       const signal = AbortSignal.timeout(240000);
-      let response: Response;
-      try {
-        response = await fetchImpl('https://api.openai.com/v1/responses', {
-          method: 'POST',
-          redirect: 'error',
-          signal,
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-        });
-      } catch (error) {
-        const timedOut = signal.aborted || (error as Error | null)?.name === 'TimeoutError';
-        requireValue(
-          false,
-          timedOut
-            ? 'AI 응답 시간이 초과됐어요. 기존 초안은 유지됩니다.'
-            : 'OpenAI 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.',
-          timedOut ? 504 : 502,
-        );
-      }
-      const messages: Record<number, string> = {
-        400: 'OpenAI 모델과 구조화 출력 설정을 확인해주세요.',
-        401: 'OPENAI_API_KEY를 확인해주세요.',
-        403: 'OpenAI 프로젝트의 API 사용 권한을 확인해주세요.',
-        404: 'OPENAI_MODEL 이름과 접근 권한을 확인해주세요.',
-        429: 'OpenAI 사용 한도 또는 요청 제한을 확인하고 잠시 후 다시 시도해주세요.',
-      };
-      requireValue(
-        response.ok,
-        messages[response.status] ??
-          'OpenAI 요청이 실패했어요. 기존 초안은 유지됩니다.',
-        response.status === 429 ? 429 : 502,
-      );
+      const response = await post('https://api.openai.com/v1/responses', body, signal);
+      await requireOk(response);
       let data: unknown;
       try {
         data = await response.json();

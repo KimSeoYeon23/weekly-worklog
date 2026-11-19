@@ -101,6 +101,7 @@ pnpm dev
 | `WORKLOG_ROOT` | Git 저장소를 찾을 상위 폴더 | `..` — 프로젝트 폴더의 상위 폴더 |
 | `OPENAI_API_KEY` | AI 업무일지·주간 요약 생성 | AI 기능을 사용할 때 필요 |
 | `OPENAI_MODEL` | 초안과 요약에 사용할 모델 | `gpt-5-mini` |
+| `OPENAI_CONTEXT_WINDOW` | 모델의 전체 토큰 한도(정수). 지정하면 생성 전에 입력 크기를 확인 | 비워두면 확인하지 않음 |
 | `NOTION_TOKEN` | Notion 기록 조회·추가 | Notion 기능을 사용할 때 필요 |
 | `NOTION_PARENT_PAGE_ID` | 주간업무 페이지가 모여 있는 상위 페이지 | Notion 기능을 사용할 때 필요, 기본값 없음 |
 | `CLAUDE_CONFIG_DIR` | Claude Code가 사용하는 설정 폴더 | `~/.claude` — 별도 프로필을 사용할 때만 설정 |

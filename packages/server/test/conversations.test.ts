@@ -6,15 +6,18 @@ import {
   writeFile,
   appendFile,
   symlink,
+  cp,
   truncate,
   rm,
   readFile,
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createConversationStore } from '../src/conversations.ts';
 import type { TestContext } from 'node:test';
 
+type Store = ReturnType<typeof createConversationStore>;
+type Listed = Awaited<ReturnType<Store['list']>>;
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 const range = { start: '2026-11-02', end: '2026-11-06' };
@@ -900,4 +903,214 @@ test('credential formats never reach conversation titles, previews or frozen mod
   }
   assert(JSON.stringify(preview.sources).includes('업로드 오류 검토'));
   assert(JSON.stringify(frozen).includes('업로드 오류 검토'));
+});
+
+// Symlink and relative-path guards. Each test builds a valid-looking conversation behind the
+// guard and checks that only the real fixture conversations are listed and previewed.
+const countBy = (listed: Listed, source: string) => listed.conversations.filter((item) => item.source === source).length;
+const previewAll = (store: Store, listed: Listed) =>
+  JSON.stringify(listed.conversations.length
+    ? store.preview({ ...range, ids: listed.conversations.map((item) => item.id) })
+    : {});
+const codexConversation = (cwd: string, text: string) =>
+  line({ type: 'session_meta', payload: { cwd } }) +
+  line(codexMessage('user', text)) +
+  line(codexMessage('assistant', `${text} 완료`, undefined, 'final_answer'));
+const unknownId = 'f'.repeat(32);
+
+test('Codex discovery skips symlinked files and folders even when they point at valid conversations', async (t) => {
+  const f = await fixture(t);
+  const baseline = await createConversationStore(f).list(range);
+  assert.equal(countBy(baseline, 'codex'), 1);
+  const outside = join(f.base, 'outside-codex');
+  await mkdir(outside);
+  await writeFile(join(outside, 'outside.jsonl'), codexConversation(f.root, 'symlink-outside-codex-marker'));
+  await mkdir(join(f.codexRoot, 'real'));
+  await writeFile(join(f.codexRoot, 'real', 'real.jsonl'), codexConversation(f.root, 'symlink-real-codex-marker'));
+  await symlink(f.codexFile, join(f.codexRoot, 'linked-file.jsonl'));
+  await symlink(join(outside, 'outside.jsonl'), join(f.codexRoot, 'linked-outside-file.jsonl'));
+  await symlink(outside, join(f.codexRoot, 'linked-outside-dir'));
+  await symlink(join(f.codexRoot, 'real'), join(f.codexRoot, 'linked-inside-dir'));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'codex'), 2, 'only the file and the real folder are listed once');
+  const text = previewAll(store, listed);
+  assert.match(text, /symlink-real-codex-marker/);
+  assert.doesNotMatch(text, /symlink-outside-codex-marker/);
+  assert.throws(() => store.preview({ ...range, ids: [unknownId] }));
+});
+
+test('Claude discovery skips symlinked project folders even when they point at valid conversations', async (t) => {
+  const f = await fixture(t);
+  const real = await claudeFixture(f, [claudeMessage(f.root, 'user', 'symlink-real-claude-marker')]);
+  const outsideId = '22222222-2222-4222-8222-222222222222';
+  const outside = join(f.base, 'outside-claude');
+  await mkdir(outside);
+  await writeFile(join(outside, outsideId + '.jsonl'),
+    line(claudeMessage(f.root, 'user', 'symlink-outside-claude-marker', { sessionId: outsideId })));
+  await symlink(outside, join(f.claudeRoot, 'linked-outside-project'));
+  await symlink(real.directory, join(f.claudeRoot, 'linked-inside-project'));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'claude'), 1, 'the real project folder is listed once');
+  const text = previewAll(store, listed);
+  assert.match(text, /symlink-real-claude-marker/);
+  assert.doesNotMatch(text, /symlink-outside-claude-marker/);
+  assert.throws(() => store.preview({ ...range, ids: [unknownId] }));
+});
+
+test('Claude discovery skips symlinked transcript files and folders named like transcripts', async (t) => {
+  const f = await fixture(t);
+  const real = await claudeFixture(f, [claudeMessage(f.root, 'user', 'symlink-real-claude-marker')]);
+  const baseline = await createConversationStore(f).list(range);
+  const outsideId = '22222222-2222-4222-8222-222222222222';
+  const outside = join(f.base, 'outside-claude');
+  await mkdir(outside);
+  await writeFile(join(outside, outsideId + '.jsonl'),
+    line(claudeMessage(f.root, 'user', 'symlink-outside-claude-marker', { sessionId: outsideId })));
+  await symlink(join(outside, outsideId + '.jsonl'), join(real.directory, outsideId + '.jsonl'));
+  await mkdir(join(real.directory, '33333333-3333-4333-8333-333333333333.jsonl'));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'claude'), 1);
+  assert.doesNotMatch(previewAll(store, listed), /symlink-outside-claude-marker/);
+  assert.deepEqual(listed.warnings, baseline.warnings, 'skipped entries add no warnings or failures');
+  assert.throws(() => store.preview({ ...range, ids: [unknownId] }));
+});
+
+test('Kiro V2 lists no session whose transcript file is a symlink and counts it as unsupported', async (t) => {
+  const f = await fixture(t);
+  const linkedId = '22222222-2222-4222-8222-222222222222';
+  const outside = join(f.base, 'outside-kiro');
+  await mkdir(outside);
+  await cp(f.kiroFile, join(outside, linkedId + '.jsonl'));
+  await symlink(join(outside, linkedId + '.jsonl'), join(f.kiroRoot, linkedId + '.jsonl'));
+  const store = createConversationStore({ ...f, listKiroSessions: async () => [
+    { cwd: f.root, sessions: [{ sessionId: nativeId }, { sessionId: linkedId }], complete: true },
+  ] });
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'kiro'), 1);
+  assert(listed.warnings.some((warning) => warning.startsWith('Kiro V2:') && warning.includes('1개')));
+  assert.throws(() => store.preview({ ...range, ids: [unknownId] }));
+});
+
+test('Kiro V3 skips a session whose session.json is a symlink', async (t) => {
+  const f = await fixture(t);
+  const valid = await v3Fixture(f);
+  const linked = await v3Fixture(f, [f.root], '22222222-2222-4222-8222-222222222222');
+  const outside = join(f.base, 'outside-v3');
+  await mkdir(outside);
+  await cp(join(linked.directory, 'session.json'), join(outside, 'session.json'));
+  await rm(join(linked.directory, 'session.json'));
+  await symlink(join(outside, 'session.json'), join(linked.directory, 'session.json'));
+  const store = createConversationStore({ ...f, ...valid, listKiroSessions: async () => [] });
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'kiro'), 1);
+  assert(listed.warnings.some((warning) => warning.startsWith('Kiro V3:')));
+  assert.throws(() => store.preview({ ...range, ids: [unknownId] }));
+});
+
+test('Kiro V3 skips a session whose messages.jsonl is a symlink to a valid transcript', async (t) => {
+  const f = await fixture(t);
+  const valid = await v3Fixture(f);
+  const linked = await v3Fixture(f, [f.root], '22222222-2222-4222-8222-222222222222');
+  const outside = join(f.base, 'outside-v3');
+  await mkdir(outside);
+  await cp(join(linked.directory, 'messages.jsonl'), join(outside, 'messages.jsonl'));
+  await rm(join(linked.directory, 'messages.jsonl'));
+  await symlink(join(outside, 'messages.jsonl'), join(linked.directory, 'messages.jsonl'));
+  const store = createConversationStore({ ...f, ...valid, listKiroSessions: async () => [] });
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'kiro'), 1);
+  assert(listed.warnings.some((warning) => warning.startsWith('Kiro V3:')));
+  assert.throws(() => store.preview({ ...range, ids: [unknownId] }));
+});
+
+test('relative working folders are rejected for every provider even when they resolve inside the allowed folder', async (t) => {
+  const f = await fixture(t);
+  // Resolves to the allowed folder when taken relative to the server process folder.
+  const relativeRoot = relative(process.cwd(), f.root);
+  assert.notEqual(relativeRoot, f.root);
+  await writeFile(join(f.codexRoot, 'relative.jsonl'), codexConversation(relativeRoot, 'relative-codex-marker'));
+  const claudeId = '22222222-2222-4222-8222-222222222222';
+  await claudeFixture(f, [claudeMessage(relativeRoot, 'user', 'relative-claude-marker', { sessionId: claudeId })], claudeId);
+  const relativeKiroId = '33333333-3333-4333-8333-333333333333';
+  await cp(f.kiroFile, join(f.kiroRoot, relativeKiroId + '.jsonl'));
+  await v3Fixture(f, [relativeRoot], '44444444-4444-4444-8444-444444444444');
+  const v3 = { kiroV3Root: join(f.base, 'v3') };
+  const store = createConversationStore({ ...f, ...v3, listKiroSessions: async () => [
+    { cwd: f.root, sessions: [{ sessionId: nativeId }] },
+    { cwd: relativeRoot, sessions: [{ sessionId: relativeKiroId }] },
+    { cwd: 'repo', sessions: [{ sessionId: relativeKiroId }] },
+    { cwd: '../x', sessions: [{ sessionId: relativeKiroId }] },
+  ] });
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'codex'), 1);
+  assert.equal(countBy(listed, 'claude'), 0);
+  assert.equal(countBy(listed, 'kiro'), 1, 'only the absolute-path Kiro V2 session is listed');
+  assert.doesNotMatch(previewAll(store, listed), /relative-(codex|claude)-marker/);
+});
+
+test('Claude discovery ignores plain files next to project folders without warnings', async (t) => {
+  const f = await fixture(t);
+  await claudeFixture(f, [claudeMessage(f.root, 'user', '일반 파일 옆 대화')]);
+  const baseline = await createConversationStore(f).list(range);
+  await writeFile(join(f.claudeRoot, 'notes.txt'), 'plain file fixture');
+  const listed = await createConversationStore(f).list(range);
+  assert.equal(countBy(listed, 'claude'), 1);
+  assert.deepEqual(listed.warnings, baseline.warnings);
+});
+
+test('Kiro V3 accepts a session.json of exactly 1 MiB and rejects one byte more', async (t) => {
+  const f = await fixture(t);
+  const v3 = await v3Fixture(f);
+  const path = join(v3.directory, 'session.json');
+  const json = await readFile(path, 'utf8');
+  const limit = 1024 * 1024;
+  // Whitespace on many short lines keeps each line under the per-line cap.
+  const padded = (size: number) => {
+    const pad = size - Buffer.byteLength(json);
+    return json + ('\n' + ' '.repeat(998) + '\n').repeat(Math.floor(pad / 1000)) + ' '.repeat(pad % 1000);
+  };
+  await writeFile(path, padded(limit));
+  const make = () => createConversationStore({ ...f, ...v3, listKiroSessions: async () => [] });
+  assert.equal(countBy(await make().list(range), 'kiro'), 1);
+  await writeFile(path, padded(limit + 1));
+  const rejected = await make().list(range);
+  assert.equal(countBy(rejected, 'kiro'), 0);
+  assert(rejected.warnings.some((warning) => warning.startsWith('Kiro V3:')));
+});
+
+test('Kiro V3 treats a messages.jsonl folder as a skipped session, not a failed transcript', async (t) => {
+  const f = await fixture(t);
+  const v3 = await v3Fixture(f);
+  await rm(join(v3.directory, 'messages.jsonl'));
+  await mkdir(join(v3.directory, 'messages.jsonl'));
+  const listed = await createConversationStore({ ...f, ...v3, listKiroSessions: async () => [] }).list(range);
+  assert.equal(countBy(listed, 'kiro'), 0);
+  assert(listed.warnings.some((warning) => warning.startsWith('Kiro V3:')));
+  assert(!listed.warnings.some((warning) => warning.includes('전체 확인하지 못했어요')));
+});
+
+test('Kiro V2 counts a transcript folder as unsupported instead of reading it', async (t) => {
+  const f = await fixture(t);
+  const folderId = '22222222-2222-4222-8222-222222222222';
+  await mkdir(join(f.kiroRoot, folderId + '.jsonl'));
+  const listed = await createConversationStore({ ...f, listKiroSessions: async () => [
+    { cwd: f.root, sessions: [{ sessionId: nativeId }, { sessionId: folderId }], complete: true },
+  ] }).list(range);
+  assert.equal(countBy(listed, 'kiro'), 1);
+  assert(listed.warnings.some((warning) => warning.startsWith('Kiro V2:') && warning.includes('1개')));
+  assert(!listed.warnings.some((warning) => warning.includes('전체 확인하지 못했어요')));
+});
+
+test('working folders with control characters are rejected even when the folder exists inside the allowed folder', async (t) => {
+  const f = await fixture(t);
+  const odd = join(f.root, 'odd\u0001folder');
+  await mkdir(odd);
+  await writeFile(join(f.codexRoot, 'control.jsonl'), codexConversation(odd, 'control-character-marker'));
+  const store = createConversationStore(f);
+  const listed = await store.list(range);
+  assert.equal(countBy(listed, 'codex'), 1);
+  assert.doesNotMatch(previewAll(store, listed), /control-character-marker/);
 });

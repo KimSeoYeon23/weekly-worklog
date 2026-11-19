@@ -14,9 +14,12 @@
     "typecheck": "node -e \"fs.rmSync('node_modules/.cache/tsc', { recursive: true, force: true })\" && tsc -p scripts/tsconfig.json && pnpm -r typecheck",
     "test": "pnpm build && pnpm -r test",
     "test:ui": "pnpm build && pnpm --filter @weekly-worklog/web test:ui",
+    "test:mutation": "pnpm build && stryker run",
     "check": "pnpm typecheck && node --input-type=module -e \"await import('./packages/server/src/main.ts'); await import('./packages/web/scripts/build.ts')\""
   },
   "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/tap-runner": "10.1.1",
     "@types/node": "22.20.5",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"

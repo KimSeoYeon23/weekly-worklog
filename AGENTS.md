@@ -17,7 +17,7 @@ Weekly Worklog is a local web app that turns Git commits, dated notes and review
 | `packages/web/` | `@weekly-worklog/web`: React UI, state, storage and API response validation (`src/`), static HTML and CSS (`public/`), esbuild build (`scripts/build.ts`), Playwright tests (`e2e/`) |
 | `packages/server/` | `@weekly-worklog/server`: loopback HTTP server (`src/main.ts`), Git and conversation readers, redaction, OpenAI generation and Notion integration, with tests in `test/` |
 | `packages/shared/` | `@weekly-worklog/shared`: work-log logic and HTTP API types used by both the UI and the server |
-| `scripts/` | Root development workflow (`dev.ts`) |
+| `scripts/` | Root development workflow (`dev.ts`) and the Stryker sandbox link script |
 
 ## Making changes
 

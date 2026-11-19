@@ -176,7 +176,7 @@ pnpm test:ui    # 별도 포트에서 브라우저 테스트
 | `packages/web/` | 화면 컴포넌트·상태·API 응답 검증(`src/`), HTML·스타일(`public/`), 프론트 빌드(`scripts/build.ts`), 브라우저 테스트(`e2e/`) |
 | `packages/server/` | 로컬 HTTP 서버, Git·AI 대화 수집, OpenAI 생성, Notion 연동(`src/`)과 테스트(`test/`) |
 | `packages/shared/` | 화면과 서버가 함께 쓰는 날짜·초안 로직과 API 타입 |
-| `scripts/` | 개발 서버(`dev.ts`) |
+| `scripts/` | 개발 서버(`dev.ts`)와 변이 테스트 보조 스크립트 |
 | `docs/` | 상세 사용법, 업무일지 작성 기준, 구현 계획 |
 
 [동작·설정 상세](docs/usage-details.md) · [업무일지 작성 기준](docs/notion-writing-style.md)

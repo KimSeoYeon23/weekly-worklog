@@ -355,22 +355,23 @@ function expandTasks(
       requireValue(record(group) && Object.keys(group).length === 3 &&
         ['sourceIds', 'workDetails', 'remainingDetails'].every(key => Object.hasOwn(group, key)) &&
         Array.isArray(group.sourceIds) && group.sourceIds.length > 0 && group.sourceIds.length <= 60 &&
-        new Set(group.sourceIds).size === group.sourceIds.length &&
         Array.isArray(group.workDetails) && group.workDetails.length <= maxWorkDetails &&
         Array.isArray(group.remainingDetails) && group.remainingDetails.length <= 6,
       'AI 작업 설명의 근거가 없거나 형식·중복·개수 오류가 있어요. 기존 초안은 유지됩니다.', 502);
-      // Groups citing exactly the same sources describe one solution; partial overlaps stay rejected later.
-      const key = JSON.stringify([...group.sourceIds].sort());
+      // Models repeat IDs inside one group; the first occurrence wins.
+      const sourceIds = [...new Set(group.sourceIds)];
+      // Groups citing exactly the same sources describe one solution; partial overlaps are de-duplicated per section later.
+      const key = JSON.stringify([...sourceIds].sort());
       const texts = groupTexts.get(key);
       if (texts) requireValue([...group.workDetails, ...group.remainingDetails].every(text => !texts.has(text)),
         'AI가 같은 근거의 작업 설명을 반복했어요. 기존 초안은 유지됩니다.', 502);
       else {
         groupTexts.set(key, new Set<unknown>());
-        solutionIds.push(...group.sourceIds);
+        solutionIds.push(...sourceIds);
       }
       for (const text of [...group.workDetails, ...group.remainingDetails]) groupTexts.get(key)!.add(text);
-      for (const text of group.workDetails) workDetails.push({ text, sourceIds: group.sourceIds });
-      for (const text of group.remainingDetails) remainingDetails.push({ text, sourceIds: group.sourceIds });
+      for (const text of group.workDetails) workDetails.push({ text, sourceIds });
+      for (const text of group.remainingDetails) remainingDetails.push({ text, sourceIds });
     }
     const { issues, solutions, ...fields } = task;
     return { ...fields, issueIds, solutionIds, workDetails, remainingDetails };
@@ -618,12 +619,8 @@ function renderTasks(
       'AI 업무 제목이 비어 있거나 120자를 넘었어요. 기존 초안은 유지됩니다.',
       502,
     );
-    for (const [index, section] of sections.entries())
-      requireValue(
-        new Set(task[section]).size === task[section].length,
-        `AI가 한 업무에서 같은 자료를 ${['이슈', '해결', '검증'][index]}에 중복 배정했어요. 기존 초안은 유지됩니다.`,
-        502,
-      );
+    // A source repeated inside one section (e.g. across solution groups) is kept once, first occurrence wins.
+    for (const section of sections) task[section] = [...new Set(task[section])];
     requireValue(
       task.workDetails.length <= maxWorkDetails,
       `AI 작업 설명이 한 업무 최대 ${maxWorkDetails}개를 넘었어요. 기존 초안은 유지됩니다.`,
@@ -637,8 +634,8 @@ function renderTasks(
     requireValue(/[가-힣]/.test(task.title), languageError, 502);
     const parts = [`### ${task.title.trim()}`];
     const described = new Set<unknown>();
-    const workLines: string[] = [];
-    const remainingLines: string[] = [];
+    const workLines: { line: string; ids: unknown[] }[] = [];
+    const remainingLines: { line: string; ids: unknown[] }[] = [];
     for (const [kind, details] of [
       ['작업', task.workDetails],
       ['남은 작업', task.remainingDetails],
@@ -685,7 +682,7 @@ function renderTasks(
         );
         requireValue(/[가-힣]/.test(detail.text), languageError, 502);
         for (const id of detail.sourceIds) described.add(id);
-        (isWork ? workLines : remainingLines).push(`  - ${detail.text.trim()}`);
+        (isWork ? workLines : remainingLines).push({ line: `  - ${detail.text.trim()}`, ids: detail.sourceIds });
       }
     }
     const missingDescriptions = task.solutionIds.map(id => sourceMap.get(id))
@@ -697,40 +694,57 @@ function renderTasks(
     );
     const references = new Set<string>();
     const taskUsed = new Set<unknown>();
+    // Sources already rendered by an earlier task are skipped, and so are details citing only those.
+    const skipped = new Set(sections.flatMap(section => task[section]).filter(id => used.has(id)));
+    const keepDetail = ({ ids }: { ids: unknown[] }) => !ids.every(id => skipped.has(id));
     for (const [index, section] of sections.entries()) {
-      const lines: string[] = section === 'solutionIds' ? [...workLines] : [];
+      const lines: string[] = section === 'solutionIds' ? workLines.filter(keepDetail).map(({ line }) => line) : [];
       for (const sourceId of task[section]) {
         const source = sourceMap.get(sourceId);
+        // Models sometimes cite one source in several places; keep the first use and skip repeats.
+        if (typeof sourceId === 'string' && source && (skipped.has(sourceId) ||
+          (taskUsed.has(sourceId) &&
+            !(source.type === 'conversation' && section === 'solutionIds' &&
+              task.issueIds.includes(sourceId))))) continue;
+        const reason = typeof sourceId !== 'string' || !source
+          ? '존재하지 않는 자료 ID'
+          : source.date !== task.date
+              ? `자료 ${sourceId}의 날짜(${source.date})와 업무 날짜(${task.date})가 다름`
+              : source.type === 'commit' && section !== 'solutionIds'
+                ? `커밋 ${sourceId}을 해결 외 분류에 사용`
+                : section === 'verificationIds' && source.type !== 'note'
+                  ? `검증 분류에 메모가 아닌 자료 ${sourceId} 사용`
+                  : source.type === 'note' && source.hint && source.hint !== section
+                    ? `메모 ${sourceId}를 지정된 분류(${source.hint})가 아닌 곳에 사용`
+                    : '';
         requireValue(
-          typeof sourceId === 'string' &&
-            source &&
-            !used.has(sourceId) &&
-            (!taskUsed.has(sourceId) ||
-              source.type === 'conversation' && section === 'solutionIds' &&
-              task.issueIds.includes(sourceId)) &&
-            source.date === task.date &&
-            (source.type !== 'commit' || section === 'solutionIds') &&
-            (section !== 'verificationIds' || source.type === 'note') &&
-            (source.type !== 'note' || !source.hint || source.hint === section),
-          'AI가 자료를 중복 사용하거나 날짜·분류를 잘못 연결했어요. 기존 초안은 유지됩니다.',
+          !reason,
+          `AI가 자료를 중복 사용하거나 날짜·분류를 잘못 연결했어요 (${reason}). 기존 초안은 유지됩니다.`,
           502,
         );
         taskUsed.add(sourceId);
+        // `reason` is empty only when `source` exists.
         references.add(sourceReference(source!));
         if (source!.type === 'conversation' && section === 'issueIds') {
           requireValue(conversationIssues.has(sourceId),
             'AI가 이슈로 분류한 대화의 설명·본문 근거를 빠뜨렸어요. 기존 초안은 유지됩니다.', 502);
           lines.push(...conversationIssues.get(sourceId)!.map(summary => `  - ${summary}`));
-        } else if (source!.remaining) remainingLines.push(`  - ${source!.text}`);
+        } else if (source!.remaining) remainingLines.push({ line: `  - ${source!.text}`, ids: [sourceId] });
         else if (section !== 'solutionIds' || !described.has(sourceId))
           lines.push(`  - ${source!.text}`);
       }
       if (lines.length)
         parts.push(`- ${['이슈', '해결', '검증'][index]}\n${lines.join('\n')}`);
     }
+    requireValue(
+      references.size > 0,
+      'AI가 한 업무의 근거를 모두 다른 업무에서 이미 사용했어요. 기존 초안은 유지됩니다.',
+      502,
+    );
     for (const id of taskUsed) used.add(id);
-    if (remainingLines.length)
-      parts.push(`- 남은 작업\n${remainingLines.join('\n')}`);
+    const remaining = remainingLines.filter(keepDetail);
+    if (remaining.length)
+      parts.push(`- 남은 작업\n${remaining.map(({ line }) => line).join('\n')}`);
     parts.push(
       `- 참고\n${[...references].map((reference) => `  - ${reference}`).join('\n')}`,
     );

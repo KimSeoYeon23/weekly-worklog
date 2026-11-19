@@ -257,7 +257,6 @@ test('solution groups bind conversation evidence to its description in a single 
   const valid = { sourceIds: ['a0'], workDetails: ['빈 입력 검사 방안을 검토함.'], remainingDetails: [] };
   for (const groups of [
     [{ ...valid, sourceIds: [] }],
-    [{ ...valid, sourceIds: ['a0', 'a0'] }],
     [{ ...valid, sourceIds: ['a0:e0'] }],
     [{ ...valid, sourceIds: ['invented'] }],
     [{ ...valid, sourceIds: 'a0' }],
@@ -630,8 +629,6 @@ test('rejects invented, omitted, repeated, cross-date sources and commits as ver
   const variants = [
     [{ ...task, verificationIds: ['invented'] }],
     [{ ...task, solutionIds: ['c0', 'n1'] }],
-    // Identical groups now merge; a partial overlap is still a repeated source.
-    [{ ...task, workDetails: [{ text: '수정함.', sourceIds: ['c0'] }, { text: '정리함.', sourceIds: ['c0', 'n1'] }] }],
     [{ ...task, date: '2026-11-03' }],
     [{ ...task, solutionIds: ['c1', 'n1'], verificationIds: ['c0', 'n2'] }],
     [{ ...task, issueIds: ['n2'], verificationIds: ['n0'] }],
@@ -1092,8 +1089,6 @@ test('work-detail validation identifies the failure without exposing response co
     [{ text: '😀'.repeat(401), sourceIds: ['c0'] }, /400자/],
     [{ text: 'fixture-private-value\n추가 줄', sourceIds: ['c0'] }, /문장/],
     [{ text: 'fixture-private-value', sourceIds: [] }, /근거가 없거나/],
-    [{ text: 'fixture-private-value', sourceIds: ['c0', 'c0'] }, /중복/],
-    [{ text: '비공개 fixture-private-value', sourceIds: ['n0'] }, /날짜·분류/],
     [{ text: 'fixture-private-value', sourceIds: ['a0:e0'] }, /해결 근거와 연결/],
   ];
   for (const [detail, message] of cases) {
@@ -1355,20 +1350,94 @@ test('conversation reuse is limited to issue and solution within the same task a
     { text: '남은 확인', sourceIds: ['a1'] },
     { text: '남은 확인', sourceIds: ['a0:e0'] },
     { text: '남은 확인', sourceIds: [] },
-    { text: '남은 확인', sourceIds: ['a0', 'a0'] },
     { text: '가'.repeat(401), sourceIds: ['a0'] },
     { text: '줄\n추가', sourceIds: ['a0'] },
     { text: '남은 확인', sourceIds: ['a0'], extra: true },
   ]) await assert.rejects(() => generate([{ ...mixed, remainingDetails: [detail] }, later]), (error: StatusError) => error.status === 502);
   for (const changed of [
-    { ...mixed, issueIds: ['a0', 'a0'] },
-    { ...mixed, workDetails: [...mixed.workDetails, { text: '추가 검토함.', sourceIds: ['a0', 'n0'] }] },
     { ...mixed, issueIds: ['a0', 'c0'] },
-    { ...mixed, issueIds: ['a0', 'n0'] },
-    { ...mixed, verificationIds: ['a0'] },
     { ...mixed, remainingDetails: Array<Detail>(7).fill({ text: '남은 확인', sourceIds: ['a0'] }) },
   ]) await assert.rejects(() => generate([changed, later]), (error: StatusError) => error.status === 502);
+  // A task whose only evidence was already rendered by an earlier task has nothing to reference.
   await assert.rejects(() => generate([mixed, { ...mixed, issueIds: [], solutionIds: ['a0'] }, later]), (error: StatusError) => error.status === 502);
+});
+
+test('a source cited again after its first use is rendered once without duplicate lines or references', async () => {
+  const sources = [{ source: 'codex', project: 'project', title: '입력 오류 검토', date: payload.start,
+    text: '사용자: 입력 오류가 있음. 처리 방안을 검토함.' }];
+  const issue = { sourceId: 'a0', text: '입력 오류가 발생함.', evidenceId: 'a0:e0' };
+  const base = { ...task, issueIds: ['a0'], solutionIds: ['c0', 'n0', 'a0'], verificationIds: [],
+    workDetails: [{ text: '입력 처리를 검토함.', sourceIds: ['a0'] }], remainingDetails: [],
+  };
+  const generate = (tasks: TaskFixture[]) => createDraftGenerator({ apiKey: 'fixture', loadConversationSources: () => sources,
+    fetchImpl: async () => Response.json(completed(tasks, [issue])),
+  }).generate({ ...payload, commits: [payload.commits[0], payload.commits[1]], notes: { [payload.start]: '처리 방안 검토' }, conversationPreviewId: 'e'.repeat(32) });
+  const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
+  // Conversation cited in verification after issue: not a verification line, one reference.
+  let text = (await generate([{ ...base, solutionIds: ['c0', 'c1', 'n0', 'a0'], verificationIds: ['a0'] }])).entries[0].markdown;
+  assert.equal(count(text, /입력 오류가 발생함\./g), 1);
+  assert.equal(count(text, /입력 처리를 검토함\./g), 1);
+  assert.equal(count(text, /Codex 대화/g), 1);
+  assert.doesNotMatch(text, /^- 검증$/m);
+  // Note cited first as an issue is not repeated under solutions.
+  text = (await generate([{ ...base, issueIds: ['a0', 'n0'], solutionIds: ['c0', 'c1', 'n0', 'a0'] }])).entries[0].markdown;
+  assert.equal(count(text, /처리 방안 검토/g), 1);
+  assert.equal(count(text.match(/- 참고\n[\s\S]*/)![0], /메모/g), 1);
+  // The same source repeated inside one section is kept once.
+  // A repeated issue entry for one conversation (distinct summaries) renders both summaries and one reference.
+  const repeatedIssue = JSON.parse(JSON.stringify(completed([{ ...base, solutionIds: ['c0', 'c1', 'n0', 'a0'] }], [issue]))) as ProviderResponse;
+  const raw = JSON.parse(repeatedIssue.output[1].content[0].text) as { tasks: { issues: unknown[] }[] };
+  raw.tasks[0].issues.push({ sourceId: 'a0', summaries: [{ text: '다른 입력 문제도 있었음.', evidenceId: 'a0:e0' }] });
+  repeatedIssue.output[1].content[0].text = JSON.stringify(raw);
+  text = (await createDraftGenerator({ apiKey: 'fixture', loadConversationSources: () => sources,
+    fetchImpl: async () => Response.json(repeatedIssue),
+  }).generate({ ...payload, commits: [payload.commits[0], payload.commits[1]], notes: { [payload.start]: '처리 방안 검토' }, conversationPreviewId: 'e'.repeat(32) })).entries[0].markdown;
+  assert.equal(count(text, /입력 오류가 발생함\./g), 1);
+  assert.equal(count(text, /다른 입력 문제도 있었음\./g), 1);
+  assert.equal(count(text, /Codex 대화/g), 1);
+  // A commit repeated inside solutions, across or within groups, renders once with one reference.
+  for (const solutionIds of [['c0', 'c0', 'c1', 'n0', 'a0'], ['c0', 'c1', 'c0', 'n0', 'a0']]) {
+    text = (await generate([{ ...base, solutionIds }])).entries[0].markdown;
+    assert.equal(count(text, /Fix request parsing/g), 1);
+    assert.equal(count(text.match(/- 참고\n[\s\S]*/)![0], /project\/api/g), 1);
+  }
+});
+
+test('a later task skips sources used earlier together with details citing only them', async () => {
+  const sources = [{ source: 'codex', project: 'project', title: '입력 오류 검토', date: payload.start,
+    text: '사용자: 입력 오류가 있음. 처리 방안을 검토함.' }];
+  const issue = { sourceId: 'a0', text: '입력 오류가 발생함.', evidenceId: 'a0:e0' };
+  const first = { ...task, title: '첫 업무', issueIds: ['a0'], solutionIds: ['c0', 'a0'], verificationIds: [],
+    workDetails: [{ text: '입력 처리를 검토함.', sourceIds: ['a0'] }], remainingDetails: [] };
+  const second = { ...task, title: '둘째 업무', issueIds: [], solutionIds: ['c1', 'a0'], verificationIds: [],
+    workDetails: [{ text: '입력 처리를 검토함.', sourceIds: ['a0'] }, { text: '요청 양식을 고침.', sourceIds: ['c1'] }],
+    remainingDetails: [{ text: '배포 후 확인이 남음.', sourceIds: ['a0'] }] };
+  const generate = (tasks: TaskFixture[]) => createDraftGenerator({ apiKey: 'fixture', loadConversationSources: () => sources,
+    fetchImpl: async () => Response.json(completed(tasks, [issue])),
+  }).generate({ ...payload, notes: {}, conversationPreviewId: 'e'.repeat(32) });
+  const text = (await generate([first, second])).entries[0].markdown;
+  assert.equal(text.match(/입력 처리를 검토함\./g)!.length, 1);
+  assert.doesNotMatch(text, /배포 후 확인이 남음/);
+  assert.match(text, /요청 양식을 고침\./);
+  assert.equal(text.match(/Codex 대화/g)!.length, 1);
+  // Evidence used only by an earlier task leaves no reference, so the draft is rejected.
+  await assert.rejects(
+    () => generate([first, { ...second, solutionIds: ['a0'], workDetails: [{ text: '입력 처리를 검토함.', sourceIds: ['a0'] }], remainingDetails: [] }]),
+    (error: StatusError) => error.status === 502 && /이미 사용/.test(error.message),
+  );
+});
+
+test('a first-use source with the wrong date, category or note hint is rejected with its reason', async () => {
+  const generate = (tasks: TaskFixture[]) => createDraftGenerator({ apiKey: 'fixture',
+    fetchImpl: async () => Response.json(completed(tasks, [])),
+  }).generate({ ...payload, notes: { [payload.start]: '이슈: 요청 실패\n해결: 입력 처리 수정\n검증: 확인함', '2026-11-03': '다른 날 메모' } });
+  const cases: [TaskFixture, RegExp][] = [
+    [{ ...task, issueIds: ['n0', 'n3'], solutionIds: ['c0', 'c1', 'n1'] }, /날짜/],
+    [{ ...task, solutionIds: ['c0', 'n1'], verificationIds: ['c1'] }, /\(.*(커밋|메모가 아닌).*\)/],
+    [{ ...task, issueIds: ['n1'], solutionIds: ['c0', 'c1', 'n0'] }, /지정된 분류/],
+  ];
+  for (const [changed, reason] of cases)
+    await assert.rejects(() => generate([changed]), (error: StatusError) => error.status === 502 && reason.test(error.message));
 });
 
 test('a conversation classified as an issue cannot fall back to its opening request', async () => {
@@ -1604,8 +1673,9 @@ test('task validation names the specific rule an AI task broke without leaking p
   const base = { date: payload.start, title: '입력 처리 개선', issues: [], verificationIds: [], remainingDetails: [],
     solutions: [group(['n0']), group(['n1'])] };
   assert.equal((await run([base])).taskCount, 1);
+  // A source repeated across solution groups is kept once.
+  assert.equal((await run([{ ...base, solutions: [group(['n0']), group(['n0', 'n1'])] }])).taskCount, 1);
   for (const [changed, expected] of [
-    [{ solutions: [group(['n0']), group(['n0', 'n1'])] }, /같은 자료를 해결에 중복 배정/],
     [{ solutions: [group(['n0'], 12), group(['n1'])] }, /작업 설명이 한 업무 최대 12개/],
     [{ remainingDetails: Array<Detail>(7).fill({ text: '확인 대기 fixture-private-prose', sourceIds: ['n0'] }) }, /남은 작업이 한 업무 최대 6개/],
     [{ title: '가'.repeat(121) }, /업무 제목이 비어 있거나 120자/],
@@ -1648,7 +1718,7 @@ test('issue entries repeating one source are merged without losing or inventing 
   ]) await assert.rejects(() => run(issues), (error: StatusError) => error.status === 502 && /대화 이슈의 본문 근거·출처/.test(error.message));
 });
 
-test('solution groups citing the same sources are merged while partial overlaps stay rejected', async () => {
+test('solution groups citing the same sources are merged and partial overlaps keep each source once', async () => {
   const run = (solutions: unknown) => createDraftGenerator({ apiKey: 'fixture',
     fetchImpl: async () => {
       const response = completed();
@@ -1662,8 +1732,9 @@ test('solution groups citing the same sources are merged while partial overlaps 
   const result = await run([group(['n0', 'n1']), group(['n1', 'n0'], '화면 문구를 정리함.')].map((item, index) =>
     index ? item : { ...item, workDetails: ['입력 검사 기준을 변경함.'] }));
   assert.match(result.entries[0].markdown, /- 해결\n  - 입력 검사 기준을 변경함\.\n  - 화면 문구를 정리함\.\n- 참고/);
+  const partial = await run([group(['n0'], '입력 검사 기준을 변경함.'), group(['n0', 'n1'], '화면 문구를 정리함.')]);
+  assert.equal(partial.entries[0].markdown.match(/입력 검사 기준을 변경함\./g)!.length, 1);
   for (const [solutions, expected] of [
-    [[group(['n0'], '입력 검사 기준을 변경함.'), group(['n0', 'n1'], '화면 문구를 정리함.')], /같은 자료를 해결에 중복 배정/],
     [[group(['n0', 'n1'], '같은 작업.'), group(['n0', 'n1'], '같은 작업.')], /기존 초안은 유지됩니다/],
   ] as [unknown, RegExp][]) await assert.rejects(() => run(solutions), (error: StatusError) => error.status === 502 && expected.test(error.message));
 });

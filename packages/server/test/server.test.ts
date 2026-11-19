@@ -178,7 +178,7 @@ test('HTTP boundaries deny external origins, missing sessions, traversal and inv
   assert.equal((await previewRequest(largeWeek)).status, 503, 'valid preview reaches Notion credential validation');
   assert.equal((await previewRequest(largeWeek, { cookie: '' })).status, 401);
   assert.equal((await previewRequest(largeWeek, { origin: 'https://evil.invalid' })).status, 403);
-  assert.equal((await publish({ text: 'x'.repeat(600000) })).status, 413);
+  assert.equal((await publish({ text: 'x'.repeat(2200000) })).status, 413);
   const malformedCookieStatus = await new Promise((resolve, reject) => {
     httpRequest(
       `${origin}/api/notion`,

@@ -605,15 +605,15 @@ for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 
     await setup(page, false, true);
     await page.setViewportSize(viewport);
     const longText = '첫 작업. ' + '가'.repeat(21600) + '중간 작업 보존. ' + '나'.repeat(21600) + '마지막 작업.';
-    const texts = Array.from({ length: 20 }, (_, index) => index === 0 ? longText : '검토 내용 '.repeat(1000));
-    const conversations = Array.from({ length: 21 }, (_, index) => ({
+    const texts = Array.from({ length: 50 }, (_, index) => index === 0 ? longText : '검토 내용 '.repeat(1000));
+    const conversations = Array.from({ length: 51 }, (_, index) => ({
       id: index.toString(16).padStart(32, '0'), source: 'codex', project: 'api',
       title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: texts[index]?.length ?? 6000, messageCount: 1, truncated: false,
     }));
     await page.route('**/api/conversations', route => route.fulfill({ json: { conversations, warnings: [] } }));
     await page.route('**/api/conversations/preview', route => {
-      expect(route.request().postDataJSON().ids).toEqual(conversations.slice(0, 20).map(item => item.id));
-      const sources = conversations.slice(0, 20).map((item, index) => ({ ...conversationSources[0], title: item.title, text: texts[index] }));
+      expect(route.request().postDataJSON().ids).toEqual(conversations.slice(0, 50).map(item => item.id));
+      const sources = conversations.slice(0, 50).map((item, index) => ({ ...conversationSources[0], title: item.title, text: texts[index] }));
       return route.fulfill({ json: { previewId: 'f'.repeat(32), sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) } });
     });
     let calls = 0;
@@ -627,14 +627,14 @@ for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 
     await page.goto('/');
     await page.getByRole('button', { name: '대화 불러오기', exact: true }).click();
     const choices = page.getByRole('group', { name: '가져올 AI 대화 선택' }).getByRole('checkbox');
-    for (let index = 0; index < 20; index++) await choices.nth(index).check();
-    await expect(page.getByText('20 / 20개 선택', { exact: true })).toBeVisible();
-    await choices.nth(20).click();
-    await expect(choices.nth(20)).not.toBeChecked();
-    await expect(page.locator('#message')).toContainText('20개까지');
+    for (let index = 0; index < 50; index++) await choices.nth(index).check();
+    await expect(page.getByText('50 / 50개 선택', { exact: true })).toBeVisible();
+    await choices.nth(50).click();
+    await expect(choices.nth(50)).not.toBeChecked();
+    await expect(page.locator('#message')).toContainText('50개까지');
     await page.getByRole('button', { name: '선택한 대화 미리보기' }).click();
     await expect(page.locator('#conversation-status')).toContainText(`${texts.reduce((sum, text) => sum + text.length, 0).toLocaleString()}자의 대화 자료를 준비했어요.`);
-    await expect(page.getByRole('region', { name: '전송할 대화 미리보기' }).locator('article')).toHaveCount(20);
+    await expect(page.getByRole('region', { name: '전송할 대화 미리보기' }).locator('article')).toHaveCount(50);
     await expect(page.locator('.conversation-transcript').first()).toHaveText(longText);
     await expect(page.locator('#ai-generate-button')).toBeEnabled();
     expect(calls).toBe(0);
@@ -644,6 +644,30 @@ for (const viewport of [{ width: 1280, height: 960 }, { width: 390, height: 844 
     expect(calls).toBe(1);
   });
 }
+
+test('select-all stops at the conversation limit, reports skipped ones and disables at the limit', async ({ page }) => {
+  await setup(page, false, true);
+  const conversations = Array.from({ length: 60 }, (_, index) => ({
+    id: index.toString(16).padStart(32, '0'), source: 'codex', project: 'api',
+    title: `작업 대화 ${index + 1}`, dates: ['2026-11-02'], characters: 100, messageCount: 1, truncated: false,
+  }));
+  await page.route('**/api/conversations', route => route.fulfill({ json: { conversations, warnings: [] } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: '대화 불러오기', exact: true }).click();
+  const selectAll = page.getByRole('button', { name: '전체 선택', exact: true });
+  const note = page.locator('#conversation-selection-note');
+  await expect(note).toHaveText('');
+  await selectAll.click();
+  await expect(page.getByText('50 / 50개 선택', { exact: true })).toBeVisible();
+  await expect(note).toHaveText('50개까지 선택했어요. 나머지 10개는 선택하지 않았어요.');
+  await expect(selectAll).toBeDisabled();
+  // A new search replaces the skipped notice with the plain limit note.
+  await page.getByPlaceholder('도구·프로젝트·대화 검색').fill('작업 대화 5');
+  await expect(note).toHaveText('최대 50개까지 선택할 수 있어요.');
+  await expect(page.getByRole('button', { name: '검색 결과 전체 선택', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: '대화 선택 해제' }).click();
+  await expect(note).toHaveText('');
+});
 
 test('local conversations require explicit preview and send only its reference without persisting transcripts', async ({
   page,

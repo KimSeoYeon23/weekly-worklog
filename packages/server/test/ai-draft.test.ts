@@ -1680,3 +1680,24 @@ test('prompt keeps independent changes of one source inside a single solution gr
   assert.match(system, /여러 solutions 항목에도 중복 배정하지 마세요/);
   assert.match(system, /독립적인 변경점[^.\n]*같은 solutions 항목의 workDetails/);
 });
+
+test('accepts exactly 350 sources and rejects 351 before any OpenAI request', async () => {
+  const days = Array.from({ length: 7 }, (_, index) => `2026-11-0${index + 2}`);
+  const notesFor = (extra = 0) => Object.fromEntries(days.map((date, index) => [
+    date, Array.from({ length: 50 + (index === 0 ? extra : 0) }, (_, line) => `해결: 입력 처리 ${line}`).join('\n'),
+  ]));
+  const run = async (notes: Record<string, string>) => {
+    let calls = 0;
+    const result = await createDraftGenerator({ apiKey: 'fixture',
+      fetchImpl: async () => { calls++; return Response.json({ status: 'incomplete', output: [] }); },
+    }).generate({ ...payload, end: '2026-11-08', commits: [], notes }).then(() => null, (error: StatusError) => error);
+    return { calls, error: result };
+  };
+  const accepted = await run(notesFor());
+  assert.equal(accepted.calls, 1);
+  assert.equal(accepted.error!.status, 502);
+  const rejected = await run(notesFor(1));
+  assert.equal(rejected.calls, 0);
+  assert.equal(rejected.error!.status, 400);
+  assert.match(rejected.error!.message, /최대 350개/);
+});

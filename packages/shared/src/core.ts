@@ -10,8 +10,21 @@ type BulletBlock = Extract<MarkdownBlock, { type: 'bulleted_list_item' }>;
 // Error thrown by requireValue; `status` is the HTTP status the server responds with.
 export type StatusError = Error & { status: number };
 
-export const MAX_CONVERSATIONS = 20;
+export const MAX_CONVERSATIONS = 50;
 export const MAX_CONVERSATION_SOURCES = MAX_CONVERSATIONS * 7;
+// Commits, notes and conversation excerpts together; sized so 50 conversations over 7 days fit.
+export const MAX_AI_SOURCES = MAX_CONVERSATION_SOURCES;
+
+// Adds visible ids to the selection up to `max`; `skipped` counts visible ids left out.
+export function mergeConversationSelection(
+  selected: string[],
+  visibleIds: string[],
+  max = MAX_CONVERSATIONS,
+): { ids: string[]; skipped: number } {
+  const add = visibleIds.filter((id) => !selected.includes(id));
+  const room = Math.max(0, max - selected.length);
+  return { ids: [...selected, ...add.slice(0, room)], skipped: Math.max(0, add.length - room) };
+}
 
 export function shiftDate(date: string, days: number): string {
   const value = new Date(`${date}T12:00:00Z`);

@@ -425,10 +425,10 @@ test('keeps every intermediate message beyond the former daily limit', async (t)
   assert(source.text.length > 6000);
 });
 
-test('preview accepts twenty sessions across seven days without a total character cap but rejects twenty-one', async (t) => {
+test('preview accepts fifty sessions across seven days without a total character cap but rejects fifty-one', async (t) => {
   const f = await fixture(t);
   const week = { start: range.start, end: '2026-11-08' };
-  for (let index = 0; index < 21; index++)
+  for (let index = 0; index < 51; index++)
     await writeFile(join(f.codexRoot, `selection-${index}.jsonl`), [
       { type: 'session_meta', payload: { cwd: f.root } },
       ...Array.from({ length: 7 }, (_, day) =>
@@ -437,11 +437,11 @@ test('preview accepts twenty sessions across seven days without a total characte
   const store = createConversationStore(f);
   const listed = await store.list(week);
   const ids = listed.conversations.filter(item => item.title.startsWith('선택 한도')).map(item => item.id);
-  assert.equal(ids.length, 21);
-  const preview = store.preview({ ...week, ids: ids.slice(0, 20) });
-  assert.equal(preview.sources.length, 140);
+  assert.equal(ids.length, 51);
+  const preview = store.preview({ ...week, ids: ids.slice(0, 50) });
+  assert.equal(preview.sources.length, 350);
   assert.deepEqual(store.getSources(preview.previewId, week), preview.sources);
-  assert.throws(() => store.preview({ ...week, ids }), /1~20개/);
+  assert.throws(() => store.preview({ ...week, ids }), /1~50개/);
   for (let index = 0; index < 11; index++)
     await writeFile(join(f.codexRoot, `selection-${index}.jsonl`), [
       { type: 'session_meta', payload: { cwd: f.root } },

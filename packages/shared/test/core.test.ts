@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  mergeConversationSelection,
   weekRange,
   shiftDate,
   validateRange,
@@ -122,4 +123,13 @@ test('storage unavailable still retains in-memory drafts', () => {
   const cache = new Map<string, string>();
   assert.equal(writeDraft(undefined, cache, 'week', 'content'), false);
   assert.equal(readDraft(undefined, cache, 'week'), 'content');
+});
+
+test('select-all merges visible conversations up to the limit and reports the skipped count', () => {
+  const ids = (from: number, count: number) => Array.from({ length: count }, (_, index) => `id${from + index}`);
+  assert.deepEqual(mergeConversationSelection(['id0'], ['id0', 'id1', 'id2']), { ids: ['id0', 'id1', 'id2'], skipped: 0 });
+  assert.deepEqual(mergeConversationSelection(ids(0, 30), ids(0, 60)), { ids: ids(0, 50), skipped: 10 });
+  assert.deepEqual(mergeConversationSelection(ids(0, 50), ids(0, 60)), { ids: ids(0, 50), skipped: 10 });
+  assert.deepEqual(mergeConversationSelection(ids(0, 50), ids(0, 50)), { ids: ids(0, 50), skipped: 0 });
+  assert.deepEqual(mergeConversationSelection([], ids(0, 3), 2), { ids: ['id0', 'id1'], skipped: 1 });
 });

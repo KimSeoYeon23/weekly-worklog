@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import type { Worklog } from '../useWorklog';
 import type { ConversationProvider } from '../types';
 import { Icon } from './Icon';
-import { MAX_CONVERSATIONS } from '@weekly-worklog/shared';
+import { MAX_CONVERSATIONS, mergeConversationSelection } from '@weekly-worklog/shared';
 
 const provider = (source: ConversationProvider) =>
   source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : 'Kiro CLI';
@@ -23,6 +24,27 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
       .toLowerCase()
       .includes(query),
   );
+  const allVisibleSelected =
+    visible.length > 0 &&
+    visible.every((item) => state.conversationIds.includes(item.id));
+  const atLimit = state.conversationIds.length >= MAX_CONVERSATIONS;
+  // The notice belongs to one selection and search; it disappears when either changes.
+  const noticeKey = `${state.conversationIds.join(',')}|${query}`;
+  const [skippedNotice, setSkippedNotice] = useState({ key: '', skipped: 0 });
+  function selectAllVisible() {
+    const { ids, skipped } = mergeConversationSelection(
+      state.conversationIds,
+      visible.map((item) => item.id),
+    );
+    selectConversations(ids);
+    setSkippedNotice({ key: `${ids.join(',')}|${query}`, skipped });
+  }
+  const selectionNote =
+    skippedNotice.skipped > 0 && skippedNotice.key === noticeKey
+      ? `${MAX_CONVERSATIONS}개까지 선택했어요. 나머지 ${skippedNotice.skipped}개는 선택하지 않았어요.`
+      : atLimit
+        ? `최대 ${MAX_CONVERSATIONS}개까지 선택할 수 있어요.`
+        : '';
   return (
     <div className="source-section conversation-section">
       <div className="section-label">
@@ -108,15 +130,28 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           </div>
           <div className="conversation-selection">
             <span>{state.conversationIds.length} / {MAX_CONVERSATIONS}개 선택</span>
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy || !state.conversationIds.length}
-              onClick={() => selectConversations([])}
-            >
-              대화 선택 해제
-            </button>
+            <span className="conversation-selection-actions">
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy || allVisibleSelected || atLimit}
+                onClick={selectAllVisible}
+              >
+                {query ? '검색 결과 전체 선택' : '전체 선택'}
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy || !state.conversationIds.length}
+                onClick={() => selectConversations([])}
+              >
+                대화 선택 해제
+              </button>
+            </span>
           </div>
+          <p className="field-help" role="status" id="conversation-selection-note">
+            {selectionNote}
+          </p>
           <button
             type="button"
             id="preview-conversations-button"

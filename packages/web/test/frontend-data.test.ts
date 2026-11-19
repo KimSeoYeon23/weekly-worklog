@@ -322,11 +322,11 @@ test('conversation API parsing keeps long in-range previews and validates counts
   const longItem = { ...item, characters: longText.length, messageCount: longSource.messageCount };
   assert.deepEqual(parseConversations({ ...data, conversations: [longItem] }, range).conversations, [longItem]);
   const week = { start: range.start, end: '2026-11-08' };
-  const sources = Array.from({ length: 140 }, (_, index) => ({
+  const sources = Array.from({ length: 350 }, (_, index) => ({
     ...source, text: `대화 ${index}`, date: `2026-11-${String(index % 7 + 2).padStart(2, '0')}`,
   }));
   const expanded = { ...preview, sources, characters: sources.reduce((sum, item) => sum + item.text.length, 0) };
-  assert.equal(parseConversationPreview(expanded, week).sources.length, 140);
+  assert.equal(parseConversationPreview(expanded, week).sources.length, 350);
   assert.throws(() => parseConversationPreview({ ...expanded, sources: [...sources, source], characters: expanded.characters + source.text.length }, week));
   const largerSources = Array.from({ length: 14 }, (_, index) => ({
     ...source, text: '가'.repeat(index < 10 ? 4286 : 4285),
@@ -339,7 +339,7 @@ test('conversation API parsing keeps long in-range previews and validates counts
     sources: largerSources.map((item, index) => index === 0 ? { ...item, text: item.text + '가' } : item),
   }, week).characters, 60001);
   const maximumSources = sources.map(item => ({ ...item, text: '가'.repeat(6000) }));
-  assert.equal(parseConversationPreview({ ...preview, sources: maximumSources, characters: 840000 }, week).characters, 840000);
+  assert.equal(parseConversationPreview({ ...preview, sources: maximumSources, characters: 2100000 }, week).characters, 2100000);
   for (const change of [
     { id: '../file' },
     { source: 'other' },

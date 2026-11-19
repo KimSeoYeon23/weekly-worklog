@@ -3,6 +3,7 @@ import {
   validateRange,
   markdownBlocks,
   MAX_CONVERSATION_SOURCES,
+  MAX_AI_SOURCES,
 } from '@weekly-worklog/shared';
 import {
   summarySources,
@@ -529,8 +530,8 @@ function sourcesFrom(payload: unknown): Source[] {
 
 function validateSources(sources: Source[], dates: string[], allowEmpty = false): void {
   requireValue(
-    (sources.length > 0 || allowEmpty) && sources.length <= 300,
-    'AI 초안은 빈 자료 없이 최대 300개 자료까지 사용할 수 있어요. 커밋이나 메모를 줄여주세요.',
+    (sources.length > 0 || allowEmpty) && sources.length <= MAX_AI_SOURCES,
+    `AI 초안은 빈 자료 없이 최대 ${MAX_AI_SOURCES}개 자료까지 사용할 수 있어요. 커밋이나 메모를 줄여주세요.`,
   );
   for (const date of dates) {
     const daily = sources.filter((source) => source.date === date);

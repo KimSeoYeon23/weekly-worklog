@@ -32,7 +32,7 @@ type JsonValue = Record<string, unknown> | unknown[] | string | number | boolean
 const directory = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 // The web package's static files and esbuild output. Only the files in `assets` are served.
 const webDirectory = resolve(directory, 'packages/web');
-const maxRequestBytes = 512 * 1024;
+const maxRequestBytes = 2 * 1024 * 1024;
 const assets: Record<string, [file: string, contentType: string]> = {
   '/': ['public/index.html', 'text/html'],
   '/app.css': ['dist/app.css', 'text/css'],

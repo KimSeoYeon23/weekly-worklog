@@ -473,8 +473,8 @@ export async function readCommitContexts(
     );
     total += context.length;
     requireValue(
-      total <= 60000,
-      '코드 분석 자료가 60,000자를 넘어요. 기간이나 저장소를 줄여주세요.',
+      total <= 240000,
+      '코드 분석 자료가 240,000자를 넘어요. 기간이나 저장소를 줄여주세요.',
     );
     contexts.set(`${commit.repository}\0${commit.hash}`, context);
   }

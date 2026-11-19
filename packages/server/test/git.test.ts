@@ -412,7 +412,7 @@ test('context limits, literal pathspecs and disabled external diff hold for larg
   );
 });
 
-test('rejects oversized total context before it can be sent to a model', async (t) => {
+test('allows total context above the former 60,000 character budget', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'worklog-context-budget-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = fixtureRepository(root, 'project');
@@ -436,10 +436,8 @@ test('rejects oversized total context before it can be sent to a model', async (
     '2026-11-02',
     '2026-11-06',
   );
-  await assert.rejects(
-    () => readCommitContexts(root, commits, '2026-11-02', '2026-11-06'),
-    /60,000자/,
-  );
+  const contexts = await readCommitContexts(root, commits, '2026-11-02', '2026-11-06');
+  assert([...contexts.values()].reduce((sum, text) => sum + text.length, 0) > 60000);
 });
 
 test('redacts refresh/session credentials and email-bearing file labels from final context', async (t) => {

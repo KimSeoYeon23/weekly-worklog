@@ -1,0 +1,13 @@
+{
+  // Node.js tests, run directly by Node.js type stripping.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/test.tsbuildinfo"
+  },
+  "include": ["./**/*.ts", "../src/**/*.ts"]
+}

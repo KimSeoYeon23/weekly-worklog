@@ -62,7 +62,7 @@ AI 초안에는 불러온 커밋과 날짜별 메모, 미리보기에서 확인�
 
 ## 시작하기
 
-Node.js **20.10 이상**과 Git이 필요합니다.
+Node.js **22.18 이상**과 Git이 필요합니다. 서버는 빌드 없이 Node.js가 TypeScript 타입 표기를 제거해 바로 실행하며, 이 기능이 별도 옵션 없이 켜진 첫 버전이 22.18입니다. `.nvmrc`·`.node-version`에는 검증한 버전(22.23.5)이 적혀 있어 nvm·fnm에서 그대로 사용할 수 있습니다. 패키지 관리자는 pnpm이며, 루트 `package.json`의 `packageManager`에 고정된 버전(pnpm 12.21.0)을 Node.js에 포함된 corepack이 받아 실행합니다.
 
 ```sh
 git clone https://github.com/KimSeoYeon23/weekly-worklog.git
@@ -71,11 +71,12 @@ cd weekly-worklog
 # 기존 .env가 있으면 그대로 사용합니다.
 cp -n .env.example .env
 
-npm ci --ignore-scripts
-npm start
+corepack enable pnpm
+pnpm install --frozen-lockfile
+pnpm start
 ```
 
-브라우저에서 <http://127.0.0.1:4317>을 엽니다. `npm start`는 타입 검사와 프론트 빌드 후 서버를 실행합니다.
+브라우저에서 <http://127.0.0.1:4317>을 엽니다. `pnpm start`는 타입 검사와 프론트 빌드 후 서버를 실행합니다.
 
 ### macOS에서 ARM/x64 설치 오류가 날 때
 
@@ -85,11 +86,11 @@ npm start
 
 ```sh
 node -p process.arch
-npm ci --ignore-scripts
-npm run dev
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-첫 명령은 현재 Node의 아키텍처(`arm64` 또는 `x64`)를 표시합니다. `npm ci`는 잠금 파일의 버전을 유지하면서 의존성을 다시 설치합니다. TypeScript의 플랫폼 패키지를 찾지 못하는 오류도 같은 방법으로 확인할 수 있습니다. [esbuild의 플랫폼 설치 안내](https://esbuild.github.io/getting-started/#simultaneous-platforms)를 참고하세요.
+첫 명령은 현재 Node의 아키텍처(`arm64` 또는 `x64`)를 표시합니다. `pnpm install --frozen-lockfile`은 잠금 파일(`pnpm-lock.yaml`)의 버전을 유지하면서 의존성을 다시 설치합니다. TypeScript의 플랫폼 패키지를 찾지 못하는 오류도 같은 방법으로 확인할 수 있습니다. [esbuild의 플랫폼 설치 안내](https://esbuild.github.io/getting-started/#simultaneous-platforms)를 참고하세요.
 
 ### 환경 설정
 
@@ -155,25 +156,26 @@ Notion에서는 텍스트, 제목, 목록, 토글 등의 블록을 읽습니다.
 
 ## 개발
 
-프론트는 React·TypeScript, 서버는 Node.js 기본 HTTP 서버를 사용합니다. esbuild로 프론트를 빌드하고, Node.js 테스트와 Playwright로 동작을 검증합니다.
+프론트는 React·TypeScript, 서버는 Node.js 기본 HTTP 서버와 TypeScript를 사용합니다. pnpm 워크스페이스로 `packages/web`(화면), `packages/server`(서버), `packages/shared`(공용 로직) 세 패키지를 나눕니다. esbuild로 프론트를 빌드하고, 서버는 `node packages/server/src/main.ts`로 빌드 없이 실행합니다. Node.js 테스트와 Playwright로 동작을 검증합니다.
 
 ```sh
-npm run dev       # 개발 서버와 변경 감지
-npm run check     # 타입·문법 검사
-npm test          # 빌드와 단위·통합 테스트
-npm run test:ui   # 별도 포트에서 브라우저 테스트
+pnpm dev        # 개발 서버와 변경 감지
+pnpm typecheck  # 모든 패키지의 타입 검사
+pnpm check      # 타입 검사와 서버 모듈 로드 확인
+pnpm test       # 빌드와 패키지별 단위·통합 테스트
+pnpm test:ui    # 별도 포트에서 브라우저 테스트
 ```
 
 개발 중 프론트 변경은 브라우저를 새로고침하면 반영됩니다. UI 테스트에는 설치된 Google Chrome이 필요합니다.
 
-`npm start`로 실행 중인 앱에 수정한 코드를 적용하려면 서버를 종료한 뒤 `npm start`로 다시 실행하고 브라우저를 새로고침합니다. 대화는 다시 불러와 미리보기를 확인해야 합니다. 저장된 초안·메모·주간 요약은 유지되며, 새 작성 규칙은 이후 생성부터 적용됩니다. 기존 영문 초안도 자동으로 번역되지는 않습니다.
+`pnpm start`로 실행 중인 앱에 수정한 코드를 적용하려면 서버를 종료한 뒤 `pnpm start`로 다시 실행하고 브라우저를 새로고침합니다. 대화는 다시 불러와 미리보기를 확인해야 합니다. 저장된 초안·메모·주간 요약은 유지되며, 새 작성 규칙은 이후 생성부터 적용됩니다. 기존 영문 초안도 자동으로 번역되지는 않습니다.
 
 | 경로 | 역할 |
 | --- | --- |
-| `src/` | 화면 컴포넌트, 상태, API 응답 타입·검증 |
-| `lib/` | Git·AI 대화 수집, OpenAI 생성, Notion 연동 |
-| `public/` | HTML·스타일과 프론트·서버 공용 로직 |
-| `test/`, `e2e/` | 서버·로직 테스트와 브라우저 테스트 |
+| `packages/web/` | 화면 컴포넌트·상태·API 응답 검증(`src/`), HTML·스타일(`public/`), 프론트 빌드(`scripts/build.ts`), 브라우저 테스트(`e2e/`) |
+| `packages/server/` | 로컬 HTTP 서버, Git·AI 대화 수집, OpenAI 생성, Notion 연동(`src/`)과 테스트(`test/`) |
+| `packages/shared/` | 화면과 서버가 함께 쓰는 날짜·초안 로직과 API 타입 |
+| `scripts/` | 개발 서버(`dev.ts`) |
 | `docs/` | 상세 사용법, 업무일지 작성 기준, 구현 계획 |
 
 [동작·설정 상세](docs/usage-details.md) · [업무일지 작성 기준](docs/notion-writing-style.md)

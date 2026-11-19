@@ -14,12 +14,10 @@ Weekly Worklog is a local web app that turns Git commits, dated notes and review
 
 | Path | Responsibility |
 | --- | --- |
-| `src/` | React and TypeScript UI, state, storage and API response validation |
-| `lib/` | Git and conversation readers, redaction, OpenAI generation and Notion integration |
-| `public/` | HTML, CSS and shared work-log logic in `core.mjs` |
-| `server.mjs` | Loopback HTTP server, protected API routes and static assets |
-| `build.mjs`, `dev.mjs` | esbuild build and development workflow |
-| `test/`, `e2e/` | Node.js unit/integration tests and Playwright browser tests |
+| `packages/web/` | `@weekly-worklog/web`: React UI, state, storage and API response validation (`src/`), static HTML and CSS (`public/`), esbuild build (`scripts/build.ts`), Playwright tests (`e2e/`) |
+| `packages/server/` | `@weekly-worklog/server`: loopback HTTP server (`src/main.ts`), Git and conversation readers, redaction, OpenAI generation and Notion integration, with tests in `test/` |
+| `packages/shared/` | `@weekly-worklog/shared`: work-log logic and HTTP API types used by both the UI and the server |
+| `scripts/` | Root development workflow (`dev.ts`) |
 
 ## Making changes
 
@@ -30,6 +28,8 @@ Weekly Worklog is a local web app that turns Git commits, dated notes and review
 - Keep the existing UI layout and visual conventions. Use Korean for user-facing copy and work-log output, and English for `AGENTS.md` and `CLAUDE.md`. Keep `use context7` as their first line.
 - Use Context7 for library, SDK, API, CLI and cloud-service documentation: resolve the library ID first, then query the relevant concept. Verify claims against current code, tests or official sources.
 - Before adding or updating a dependency, verify its official package, version, maintenance, lifecycle scripts and vulnerabilities. Preserve the lockfile.
+- This is a pnpm workspace. Add a dependency to the package that uses it (`pnpm --filter <package> add`), never to the root unless root scripts need it. The server package must not depend on React or the web package, and the web package must not depend on the server package; share code only through `@weekly-worklog/shared`.
+- Node runs the server, shared, script and test files directly by type stripping; the project has no `.mjs` files. Use only erasable TypeScript (no enums, runtime namespaces or parameter properties), `import type` for type-only imports, and explicit `.ts` extensions in relative imports. Each package has separate tsconfig projects for its source and tests. Web tests may import `src/data.ts` and `src/types.ts` only.
 
 ## Data and security
 
@@ -45,18 +45,19 @@ Weekly Worklog is a local web app that turns Git commits, dated notes and review
 
 ## Commands and verification
 
-Use Node.js 20.10 or newer and the scripts in `package.json`.
+Use Node.js 22.18 or newer (the first release that strips TypeScript types without a flag; `.nvmrc` pins the tested version) with pnpm, pinned by `packageManager` in the root `package.json` (run it through corepack), and the root scripts.
 
 | Command | Purpose |
 | --- | --- |
-| `npm start` | Type-check, build and run on the configured port; default `4317` |
-| `npm run dev` | Watch source changes and run the development server |
-| `npm run check` | TypeScript and JavaScript syntax checks |
-| `npm test` | Build and run Node.js unit/integration tests |
-| `npm run test:ui` | Build and run Playwright against a separate server on `4327` |
+| `pnpm start` | Type-check, build and run on the configured port; default `4317` |
+| `pnpm dev` | Watch source changes and run the development server |
+| `pnpm typecheck` | Type-check every package and the root scripts |
+| `pnpm check` | Type checks and a Node load of the server modules and build script |
+| `pnpm test` | Build and run each package's Node.js unit/integration tests |
+| `pnpm test:ui` | Build and run Playwright against a separate server on `4327` |
 
 - Reproduce non-trivial bugs before fixing them and add a meaningful regression check. Run the checks relevant to changed behavior; documentation-only edits need link, content and diff checks rather than a full application test run.
 - For UI changes, verify affected desktop/mobile states in the rendered interface. Browser tests require installed Google Chrome and use an isolated headless profile; leave the development server running.
-- Run build-dependent test suites sequentially because they share `dist/`. Do not delete, skip or weaken tests to obtain a passing result.
+- Run build-dependent test suites sequentially because they share `packages/web/dist/`. Do not delete, skip or weaken tests to obtain a passing result.
 - Review the final diff for omissions, unrelated edits and sensitive data. Run `git diff --check`; explicitly check new untracked files as well.
 - Report changed files, actual verification results and anything unverified or blocked. Distinguish pre-existing failures from regressions. Write code-review findings in Korean unless requested otherwise.

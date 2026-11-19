@@ -1,0 +1,23 @@
+{
+  "name": "@weekly-worklog/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "node -e \"fs.rmSync('node_modules/.cache/tsc', { recursive: true, force: true })\" && tsc -p src/tsconfig.json && tsc -p scripts/tsconfig.json && tsc -p test/tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "test:ui": "playwright test"
+  },
+  "dependencies": {
+    "@weekly-worklog/shared": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+
+# Dependency install scripts run only when listed here (pnpm blocks all others).
+allowBuilds:
+  # postinstall checks that the platform binary (@esbuild/<os>-<cpu>) matches this host.
+  esbuild: true

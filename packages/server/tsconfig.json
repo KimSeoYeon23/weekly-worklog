@@ -1,0 +1,17 @@
+{
+  // Node.js runs these files directly by type stripping; tsc only type-checks them.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    // `composite` is here only for the TS6307 boundary. The package's typecheck script deletes
+    // this cache first: TypeScript 7.0 reused it and missed a newly added global .d.ts file.
+    "tsBuildInfoFile": "node_modules/.cache/tsc/src.tsbuildinfo"
+  },
+  // Files outside this list fail with TS6307 when imported. Packages this one does not
+  // depend on (react, @weekly-worklog/web) do not resolve at all under pnpm.
+  "include": ["src/**/*.ts", "../shared/src/**/*.ts"]
+}

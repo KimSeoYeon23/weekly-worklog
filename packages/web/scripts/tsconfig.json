@@ -1,0 +1,14 @@
+{
+  // Build script, run directly by Node.js type stripping.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/scripts.tsbuildinfo"
+  },
+  // Files outside this list (src/) fail with TS6307 when imported.
+  "include": ["./**/*.ts"]
+}

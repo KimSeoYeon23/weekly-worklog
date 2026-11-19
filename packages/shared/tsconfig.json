@@ -1,0 +1,15 @@
+{
+  // Shared by the browser UI and the server: no DOM and no Node.js types.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": [],
+    // `composite` is here only for the TS6307 boundary. The package's typecheck script deletes
+    // this cache first: TypeScript 7.0 reused it and missed a newly added global .d.ts file.
+    "tsBuildInfoFile": "node_modules/.cache/tsc/src.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@weekly-worklog/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/core.ts",
+    "./types": "./src/types.ts"
+  },
+  "scripts": {
+    "typecheck": "node -e \"fs.rmSync('node_modules/.cache/tsc', { recursive: true, force: true })\" && tsc -p tsconfig.json && tsc -p test/tsconfig.json",
+    "test": "node --test test/*.test.ts"
+  }
+}

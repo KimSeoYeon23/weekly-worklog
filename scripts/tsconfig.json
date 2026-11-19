@@ -1,0 +1,18 @@
+{
+  // Root development script: runs the web build in watch mode and the server in one process.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/scripts.tsbuildinfo"
+  },
+  "include": [
+    "./**/*.ts",
+    "../packages/web/scripts/build.ts",
+    "../packages/server/src/**/*.ts",
+    "../packages/shared/src/**/*.ts"
+  ]
+}

@@ -3,26 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.21.0",
   "engines": {
-    "node": ">=20.10.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
-    "start": "npm run build && node --env-file=.env server.mjs",
-    "dev": "node --watch --env-file=.env dev.mjs",
-    "build": "npm run typecheck && node build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "test:ui": "npm run build && playwright test",
-    "check": "npm run typecheck && node --check server.mjs && node --check lib/git.mjs && node --check lib/conversations.mjs && node --check lib/redact.mjs && node --check lib/notion.mjs && node --check lib/ai-draft.mjs && node --check lib/weekly-summary.mjs && node --check public/core.mjs && node --check build.mjs && node --check dev.mjs"
-  },
-  "dependencies": {
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "start": "pnpm build && node --env-file=.env packages/server/src/main.ts",
+    "dev": "node --watch --env-file=.env scripts/dev.ts",
+    "build": "pnpm typecheck && pnpm --filter @weekly-worklog/web build",
+    "typecheck": "node -e \"fs.rmSync('node_modules/.cache/tsc', { recursive: true, force: true })\" && tsc -p scripts/tsconfig.json && pnpm -r typecheck",
+    "test": "pnpm build && pnpm -r test",
+    "test:ui": "pnpm build && pnpm --filter @weekly-worklog/web test:ui",
+    "check": "pnpm typecheck && node --input-type=module -e \"await import('./packages/server/src/main.ts'); await import('./packages/web/scripts/build.ts')\""
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1",
-    "@types/react": "19.3.0",
-    "@types/react-dom": "19.3.0",
+    "@types/node": "22.20.5",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }

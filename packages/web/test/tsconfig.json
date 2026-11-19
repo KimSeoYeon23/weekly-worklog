@@ -1,0 +1,16 @@
+{
+  // Node.js tests, run directly by Node.js type stripping.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    // Bundler resolution lets frontend-data.test type-check against src/data.ts, which
+    // uses extensionless imports; test files still import with .ts extensions for Node.
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node"],
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/test.tsbuildinfo"
+  },
+  // Other src/ files fail with TS6307 when imported; src/data.ts has no React or DOM code.
+  "include": ["./**/*.ts", "../src/data.ts", "../src/types.ts", "../../shared/src/**/*.ts"]
+}

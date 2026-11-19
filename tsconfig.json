@@ -1,15 +1,14 @@
 {
-  "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "jsx": "react-jsx",
-    "strict": true,
-    "noEmit": true,
-    "verbatimModuleSyntax": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true
-  },
-  "include": ["src", "public/core.d.mts"]
+  // Solution file for editors; `pnpm typecheck` checks each project separately.
+  "files": [],
+  "references": [
+    { "path": "./scripts" },
+    { "path": "./packages/shared" },
+    { "path": "./packages/shared/test" },
+    { "path": "./packages/server" },
+    { "path": "./packages/server/test" },
+    { "path": "./packages/web/src" },
+    { "path": "./packages/web/scripts" },
+    { "path": "./packages/web/test" }
+  ]
 }

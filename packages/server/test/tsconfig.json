@@ -1,0 +1,14 @@
+{
+  // Node.js tests, run directly by Node.js type stripping.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/test.tsbuildinfo"
+  },
+  // Tests annotate their JSON.parse results; ../src/untyped-input.d.ts still applies to src.
+  "include": ["./**/*.ts", "../src/**/*.ts", "../../shared/src/**/*.ts"]
+}

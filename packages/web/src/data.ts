@@ -11,6 +11,8 @@ import type {
   GeneratedDraft,
   GeneratedSummary,
   WeeklySummary,
+  ResumeSummary,
+  ResumePreview,
   NotionPage,
   Publication,
   PublicationPreview,
@@ -227,7 +229,7 @@ const positiveInteger = (value: unknown, max: number): value is number =>
 const appReference = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const conversationFields = (value: Record<string, unknown>) =>
-  (value.source === 'codex' || value.source === 'kiro' || value.source === 'claude') &&
+  (value.source === 'codex' || value.source === 'kiro' || value.source === 'claude' || value.source === 'gemini') &&
   projectPath(value.project) &&
   typeof value.title === 'string' &&
   value.title.trim().length > 0 &&
@@ -303,7 +305,10 @@ export function parseConversationPreview(
   };
 }
 
-export function parseGeneratedSummary(value: unknown): GeneratedSummary {
+export function parseGeneratedSummary(
+  value: unknown,
+  label = '주간 요약',
+): GeneratedSummary {
   requireValue(
     record(value) &&
       typeof value.markdown === 'string' &&
@@ -311,10 +316,26 @@ export function parseGeneratedSummary(value: unknown): GeneratedSummary {
       value.markdown.length <= 12000 &&
       typeof value.model === 'string' &&
       /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}$/.test(value.model),
-    '주간 요약 응답을 확인하지 못했어요. 기존 요약은 유지됩니다.',
+    `${label} 응답을 확인하지 못했어요. 기존 요약은 유지됩니다.`,
   );
   return { markdown: value.markdown, model: value.model };
 }
+
+export const parseStoredResume = (raw: string): ResumeSummary => {
+  requireValue(raw.length <= 20000, '저장된 이력서용 요약이 너무 커요.');
+  const value: unknown = JSON.parse(raw);
+  requireValue(
+    record(value) &&
+      typeof value.markdown === 'string' &&
+      value.markdown.length <= 12000 &&
+      typeof value.since === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value.since) &&
+      Number.isInteger(value.weeks) &&
+      (value.weeks as number) > 0,
+    '저장된 이력서용 요약을 확인해주세요.',
+  );
+  return { markdown: value.markdown, since: value.since, weeks: value.weeks as number };
+};
 
 export function parseStoredSummary(raw: string, range: Range): WeeklySummary {
   requireValue(raw.length <= 150000, '저장된 주간 요약이 너무 커요.');
@@ -364,6 +385,11 @@ export function parsePageResponse(value: unknown): NotionPage {
   return parsePage(value.page);
 }
 
+export function parseResumePage(value: unknown): { page: NotionPage; created: boolean } {
+  requireValue(record(value) && typeof value.created === 'boolean', '노션 페이지 응답을 확인하지 못했어요.');
+  return { page: parsePage(value.page), created: value.created };
+}
+
 export function parseNotionEntries(value: unknown, range: Range) {
   const dates = validateRange(range.start, range.end);
   requireValue(
@@ -379,6 +405,37 @@ export function parseNotionEntries(value: unknown, range: Range) {
     '노션 기록 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.',
   );
   return { page: parsePage(value.page), entries: value.entries, warnings: value.warnings };
+}
+
+export function parseResumePreview(value: unknown): ResumePreview {
+  const day = (item: unknown): item is string => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item);
+  const range = (item: unknown): item is Range => {
+    if (!record(item)) return false;
+    try {
+      validateRange(item.start, item.end);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  requireValue(
+    record(value) && appReference(value.previewId) && day(value.since) && day(value.until) &&
+      Array.isArray(value.weeks) && value.weeks.length > 0 && value.weeks.length <= 27 &&
+      value.weeks.every((week) => range(week) && record(week) &&
+        Number.isInteger(week.days) && (week.days as number) >= 1 && (week.days as number) <= 7 &&
+        Number.isInteger(week.characters) && (week.characters as number) > 0) &&
+      Array.isArray(value.emptyWeeks) && value.emptyWeeks.length <= 60 && value.emptyWeeks.every(range) &&
+      Number.isInteger(value.characters) && (value.characters as number) <= 600000 &&
+      strings(value.warnings) && value.warnings.length <= 40 &&
+      value.warnings.every((warning) => warning.length <= 1000),
+    '노션 기록 확인 결과를 읽지 못했어요. 노션 기록을 다시 확인해주세요.',
+  );
+  return {
+    previewId: value.previewId, since: value.since, until: value.until,
+    weeks: (value.weeks as ResumePreview['weeks']).map(({ start, end, days, characters }) => ({ start, end, days, characters })),
+    emptyWeeks: (value.emptyWeeks as Range[]).map(({ start, end }) => ({ start, end })),
+    characters: value.characters as number, warnings: value.warnings,
+  };
 }
 
 export function parsePublicationPreview(value: unknown, range: Range): PublicationPreview {
@@ -446,7 +503,7 @@ export async function api(path: string, body?: unknown): Promise<unknown> {
   try {
     response = await fetch(path, {
       credentials: 'same-origin',
-      signal: AbortSignal.timeout(path === '/api/generate' || path === '/api/summarize' ? 300000 : 180000),
+      signal: AbortSignal.timeout(['/api/generate', '/api/summarize', '/api/resume', '/api/resume/preview'].includes(path) ? 300000 : 180000),
       ...(body
         ? {
             method: 'POST',

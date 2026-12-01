@@ -134,7 +134,7 @@ export function Dialogs({
           <li>
             <strong>필요하면 AI 대화를 가져와요</strong>
             <span>
-              대화 불러오기에서 같은 기간·저장소의 Codex·Kiro CLI·Claude Code 기록을
+              대화 불러오기에서 같은 기간·저장소의 Codex·Kiro CLI·Claude Code·Gemini CLI 기록을
               선택하고 미리보기를 확인해주세요. 조회는 로컬에서만 처리하며, AI
               초안 만들기를 누르면 확인한 발췌를 OpenAI로 보냅니다.
             </span>

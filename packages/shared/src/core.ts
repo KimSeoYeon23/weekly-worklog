@@ -41,6 +41,13 @@ export function kstDate(value: Date | string = new Date()): string {
   }).format(new Date(value));
 }
 
+// ponytail: setUTCMonth rolls day 29-31 forward a few days (03.31 - 1 month = 03.03); fine for a lookback window.
+export const monthsBefore = (date: string, months: number) => {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCMonth(value.getUTCMonth() - months);
+  return value.toISOString().slice(0, 10);
+};
+
 export function weekRange(now = new Date()): Range {
   const today = kstDate(now);
   const day = new Date(`${today}T12:00:00Z`).getUTCDay();

@@ -19,6 +19,7 @@ interface AppOptions {
   root?: string;
   token?: string;
   parentId?: string;
+  resumeParentId?: string;
   openaiApiKey?: string;
   openaiModel?: string;
   openaiContextWindow?: number;
@@ -45,6 +46,7 @@ export function createApp({
   root = resolve(directory, '..'),
   token,
   parentId,
+  resumeParentId,
   openaiApiKey,
   openaiModel,
   openaiContextWindow,
@@ -53,7 +55,7 @@ export function createApp({
   conversationOptions,
 }: AppOptions = {}) {
   const session = randomBytes(32).toString('hex');
-  const notion = createNotion({ token, parentId, fetchImpl: notionFetch });
+  const notion = createNotion({ token, parentId, resumeParentId, fetchImpl: notionFetch });
   const conversations = createConversationStore({
     ...conversationOptions,
     root,
@@ -202,6 +204,12 @@ export function createApp({
             return json(200, await draftGenerator.generate(body));
           if (url.pathname === '/api/summarize')
             return json(200, await draftGenerator.summarize(body));
+          if (url.pathname === '/api/resume/preview')
+            return json(200, await notion.previewResume(body));
+          if (url.pathname === '/api/resume')
+            return json(200, await draftGenerator.resume({ ...notion.resumeInput(body.previewId), names: body.names }));
+          if (url.pathname === '/api/resume/notion')
+            return json(200, await notion.createResumePage(body));
           if (url.pathname === '/api/conversations')
             return json(200, await conversations.list(body));
           if (url.pathname === '/api/conversations/preview')
@@ -242,6 +250,7 @@ export function startServer() {
     root,
     token: process.env.NOTION_TOKEN,
     parentId: process.env.NOTION_PARENT_PAGE_ID,
+    resumeParentId: process.env.NOTION_RESUME_PARENT_PAGE_ID,
     openaiApiKey: process.env.OPENAI_API_KEY,
     openaiModel: process.env.OPENAI_MODEL || undefined,
     openaiContextWindow: parseContextWindow(process.env.OPENAI_CONTEXT_WINDOW),

@@ -4,7 +4,7 @@ use context7
 
 ## Project
 
-Weekly Worklog is a local web app that turns Git commits, dated notes and reviewed AI conversations into daily work logs and weekly summaries. It imports local Codex, Kiro CLI and Claude Code conversations, generates text through OpenAI, and reads or appends records through Notion.
+Weekly Worklog is a local web app that turns Git commits, dated notes and reviewed AI conversations into daily work logs and weekly summaries. It imports local Codex, Kiro CLI, Claude Code and Gemini CLI conversations, generates text through OpenAI, and reads or appends records through Notion.
 
 - Read [README.md](README.md) for setup and current behavior, and [docs/usage-details.md](docs/usage-details.md) for limits.
 - Follow [docs/notion-writing-style.md](docs/notion-writing-style.md) for generated work logs.

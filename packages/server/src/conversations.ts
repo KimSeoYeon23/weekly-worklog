@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
@@ -13,7 +13,7 @@ import {
 import { listRepositories } from './git.ts';
 import { redactSensitiveText } from './redact.ts';
 
-export type ConversationProvider = 'codex' | 'kiro' | 'claude';
+export type ConversationProvider = 'codex' | 'kiro' | 'claude' | 'gemini';
 export interface ConversationSource {
   source: ConversationProvider;
   project: string;
@@ -108,6 +108,7 @@ export interface ConversationOptions {
   kiroRoot?: string;
   kiroV3Root?: string;
   claudeRoot?: string;
+  geminiRoot?: string;
   listKiroSessions?: () => Promise<unknown>;
   now?: () => number;
 }
@@ -120,7 +121,7 @@ const opaqueId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const nativeId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
-const labels: Record<ConversationProvider, string> = { codex: 'Codex', kiro: 'Kiro', claude: 'Claude Code' };
+const labels: Record<ConversationProvider, string> = { codex: 'Codex', kiro: 'Kiro', claude: 'Claude Code', gemini: 'Gemini CLI' };
 const maxFileBytes = 64 * 1024 * 1024;
 const ttl = 15 * 60 * 1000;
 const within = (root: string, path: string): boolean => {
@@ -419,6 +420,145 @@ async function kiroV3Candidates(
   return { files, partial };
 }
 
+async function geminiCandidates(
+  root: string,
+  projectFor: (cwd: unknown) => Promise<string | null>,
+  hashedRoot: (hash: string) => Promise<string | null>,
+): Promise<{ files: Candidate[]; partial: boolean }> {
+  let base: string;
+  try {
+    base = await realpath(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], partial: false };
+    throw error;
+  }
+  const files: Candidate[] = [];
+  let partial = false;
+  let directories = 0;
+  const deadline = Date.now() + 5000;
+  for (const entry of await readdir(base, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    if (++directories > 3000 || Date.now() >= deadline) return { files, partial: true };
+    const directory = join(base, entry.name);
+    try {
+      // Current Gemini CLI names a project folder by slug and records its root in a marker;
+      // older versions named it by the SHA-256 of the root path.
+      let projectRoot: string | null = null;
+      const marker = join(directory, '.project_root');
+      try {
+        const stat = await lstat(marker);
+        requireValue(stat.isFile() && stat.size <= 4096, 'Gemini 작업 폴더를 확인해주세요.');
+        const state: ReadState = { bytes: 0, maxBytes: 4096, truncated: false };
+        projectRoot = '';
+        for await (const line of linesFrom({ path: marker, base, stat }, deadline, state))
+          projectRoot += line;
+        projectRoot = projectRoot.trim();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if (/^[a-f0-9]{64}$/.test(entry.name)) projectRoot = await hashedRoot(entry.name);
+      }
+      const project = await projectFor(projectRoot);
+      if (project === null) continue;
+      // Subagent sessions are kept in per-session subfolders of `chats`, which are not read.
+      for (const file of await readdir(join(directory, 'chats'), { withFileTypes: true })) {
+        if (!file.isFile() || !/^session-[\w-]+\.jsonl?$/.test(file.name)) continue;
+        const path = join(directory, 'chats', file.name);
+        files.push({ path, base, source: 'gemini', project, stat: await lstat(path) });
+        if (files.length >= 10000) return { files, partial: true };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+    }
+  }
+  return { files, partial };
+}
+
+interface GeminiMessage {
+  [field: string]: unknown;
+  id: string;
+}
+const geminiMessage = (value: unknown): value is GeminiMessage =>
+  record<GeminiMessage>(value) && typeof value.id === 'string' && !('$patch' in value);
+// Visible text of a Gemini content value: a string, a part or a list of them, without thoughts.
+const geminiText = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map(geminiText).join('')
+      : record<ContentPart & { thought?: unknown }>(content) && typeof content.text === 'string' && !content.thought
+        ? content.text
+        : '';
+
+// Replays a Gemini CLI session the way the CLI loads it: JSONL records with rewinds, patches
+// and metadata updates, or else one legacy JSON object spread over several lines.
+function geminiSession(
+  lines: string[],
+): { messages: GeminiMessage[]; malformed: boolean; subagent: boolean } | null {
+  const messages = new Map<string, GeminiMessage>();
+  const setAll = (list: unknown) => {
+    if (Array.isArray(list)) for (const item of list) if (geminiMessage(item)) messages.set(item.id, item);
+  };
+  let metadata: Record<string, unknown> = {};
+  let malformed = false;
+  for (const line of lines) {
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      malformed = true;
+      continue;
+    }
+    if (!record(value)) continue;
+    if (typeof value.$rewindTo === 'string') {
+      const ids = [...messages.keys()];
+      const index = ids.indexOf(value.$rewindTo);
+      if (index === -1) messages.clear();
+      else for (const id of ids.slice(index)) messages.delete(id);
+    } else if (record(value.$patch)) {
+      const patch = value.$patch;
+      for (const update of [patch, ...(Array.isArray(patch.updates) ? patch.updates : [])]) {
+        if (!record(update) || typeof update.id !== 'string' || update.content === undefined) continue;
+        const message = messages.get(update.id);
+        if (message) message.content = update.content;
+      }
+      if (Array.isArray(patch.removeIds))
+        for (const id of patch.removeIds) if (typeof id === 'string') messages.delete(id);
+      if (Array.isArray(patch.orderIds))
+        for (const id of patch.orderIds) {
+          const message = typeof id === 'string' ? messages.get(id) : undefined;
+          if (message) {
+            messages.delete(message.id);
+            messages.set(message.id, message);
+          }
+        }
+    } else if (geminiMessage(value)) messages.set(value.id, value);
+    else if (record(value.$set)) {
+      if (Array.isArray(value.$set.messages)) {
+        messages.clear();
+        setAll(value.$set.messages);
+      }
+      metadata = { ...metadata, ...value.$set };
+    } else if (typeof value.sessionId === 'string' && typeof value.projectHash === 'string') {
+      metadata = { ...metadata, ...value };
+      setAll(value.messages);
+    }
+  }
+  if (typeof metadata.sessionId !== 'string' || typeof metadata.projectHash !== 'string') {
+    let value: unknown;
+    try {
+      value = JSON.parse(lines.join('\n'));
+    } catch {
+      return null;
+    }
+    if (!record(value) || typeof value.sessionId !== 'string') return null;
+    messages.clear();
+    setAll(value.messages);
+    metadata = value;
+    malformed = false;
+  }
+  return { messages: [...messages.values()], malformed, subagent: metadata.kind === 'subagent' };
+}
+
 export function createConversationStore({
   root,
   codexRoot = join(
@@ -435,6 +575,8 @@ export function createConversationStore({
     process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
     'projects',
   ),
+  // Gemini CLI treats GEMINI_CLI_HOME as the home directory that holds `.gemini`.
+  geminiRoot = join(process.env.GEMINI_CLI_HOME || homedir(), '.gemini', 'tmp'),
   listKiroSessions = defaultKiroSessions,
   now = Date.now,
   // The default keeps the old behavior: a missing root fails when a list is requested.
@@ -503,6 +645,16 @@ export function createConversationStore({
           ? relative(canonicalRoot, path).split(sep).join('/') || '.'
           : null;
       }
+      let hashes: Map<string, string> | undefined;
+      // ponytail: matches only sessions started at the root or a repository root; a legacy
+      // folder for a subfolder is skipped until Gemini CLI migrates it to a marked slug folder.
+      async function hashedRoot(hash: string): Promise<string | null> {
+        hashes ??= new Map(
+          [canonicalRoot, ...(await listRepositories(canonicalRoot)).repositories.map((item) => join(canonicalRoot, item.id))]
+            .map((path) => [createHash('sha256').update(path).digest('hex'), path]),
+        );
+        return hashes.get(hash) ?? null;
+      }
       const warnings: string[] = [];
       let candidates: Candidate[] = [];
       try {
@@ -569,13 +721,25 @@ export function createConversationStore({
       } catch {
         warnings.push('Kiro V3: 로컬 대화 저장소를 읽지 못했어요.');
       }
+      try {
+        const found = await geminiCandidates(geminiRoot, projectFor, hashedRoot);
+        candidates.push(...found.files);
+        if (found.partial)
+          warnings.push('Gemini CLI: 일부 로컬 기록의 형식·권한·탐색 한도를 확인하지 못했어요.');
+      } catch {
+        warnings.push('Gemini CLI: 로컬 대화 기록을 읽지 못했어요. 저장 폴더와 접근 권한을 확인해주세요.');
+      }
       const earliest = Date.parse(`${range.start}T00:00:00+09:00`);
+      const latest = Date.parse(`${range.end}T00:00:00+09:00`) + 24 * 60 * 60 * 1000;
+      // Files last modified inside the range come first so files modified later,
+      // which may only partly overlap the range, cannot use up the read limits.
+      const later = (item: Candidate) => Number(item.stat.mtimeMs >= latest);
       candidates = candidates
         .filter((item) => item.stat.mtimeMs >= earliest)
-        .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+        .sort((a, b) => later(a) - later(b) || b.stat.mtimeMs - a.stat.mtimeMs);
       if (candidates.length > 200)
         warnings.push(
-          '대화 탐색 한도로 최근 기록 200개만 확인했어요. 일부 대화가 빠질 수 있습니다.',
+          '대화 탐색 한도로 기록 200개만 확인했어요. 일부 대화가 빠질 수 있습니다.',
         );
       const next = new Map<string, { item: ConversationItem; sources: ConversationSource[] }>();
       let bytes = 0;
@@ -616,7 +780,47 @@ export function createConversationStore({
                   `${item.role === 'user' ? '사용자' : 'AI 응답(미검증)'} ${item.time}\n${item.text}`,
               )
               .join('\n\n');
+          const add = (role: Message['role'], text: unknown, timestamp: number | null) => {
+            if (project === null || timestamp === null) return;
+            const local = new Date(
+              timestamp + 9 * 60 * 60 * 1000,
+            ).toISOString();
+            const date = local.slice(0, 10);
+            // Both are date strings after validateRange at the top of list().
+            if (date < (range.start as string) || date > (range.end as string)) return;
+            const clean = cleanText(text);
+            if (!clean.text) return;
+            if (!groups.has(project) && next.size + groups.size >= 200) {
+              listLimited = true;
+              return;
+            }
+            const group = groups.get(project) ?? { title: '', buckets: new Map<string, Bucket>() };
+            if (!group.title && role === 'user')
+              group.title = clean.text
+                .split('\n')[0]
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 80);
+            const bucket: Bucket = group.buckets.get(date) ?? {
+              messages: [],
+              truncated: false,
+            };
+            bucket.messages.push({
+              role,
+              time: local.slice(11, 16),
+              text: clean.text,
+            });
+            bucket.truncated ||= clean.truncated;
+            group.buckets.set(date, bucket);
+            groups.set(project, group);
+          };
+          // Gemini sessions are replayed whole after reading, since later records can change earlier messages.
+          const lines: string[] = [];
           for await (const line of linesFrom(candidate, deadline, state)) {
+            if (candidate.source === 'gemini') {
+              lines.push(line);
+              continue;
+            }
             let value: unknown;
             try {
               value = JSON.parse(line);
@@ -781,38 +985,25 @@ export function createConversationStore({
                 .map((part) => part!.data)
                 .join('\n');
             }
-            if (project === null || timestamp === null) continue;
-            const local = new Date(
-              timestamp + 9 * 60 * 60 * 1000,
-            ).toISOString();
-            const date = local.slice(0, 10);
-            // Both are date strings after validateRange at the top of list().
-            if (date < (range.start as string) || date > (range.end as string)) continue;
-            const clean = cleanText(text);
-            if (!clean.text) continue;
-            if (!groups.has(project) && next.size + groups.size >= 200) {
-              listLimited = true;
-              continue;
+            add(role, text, timestamp);
+          }
+          if (candidate.source === 'gemini') {
+            const session = geminiSession(lines);
+            if (session) {
+              recognized = true;
+              state.truncated ||= session.malformed;
+              for (const message of session.subagent ? [] : session.messages) {
+                const role = message.type === 'user' ? 'user' : message.type === 'gemini' ? 'assistant' : null;
+                // Replies that call tools are intermediate steps, like other providers' tool turns.
+                if (!role || (Array.isArray(message.toolCalls) && message.toolCalls.length)) continue;
+                // displayContent is what the user typed, before referenced files were expanded.
+                const text = geminiText(role === 'user' && message.displayContent !== undefined
+                  ? message.displayContent : message.content);
+                // Gemini CLI ignores slash commands, help requests and injected context the same way.
+                if (role === 'user' && /^\s*(?:[/?]|<session_context>|<hook_context>)/.test(text)) continue;
+                add(role, text, timeValue(message.timestamp));
+              }
             }
-            const group = groups.get(project) ?? { title: '', buckets: new Map<string, Bucket>() };
-            if (!group.title && role === 'user')
-              group.title = clean.text
-                .split('\n')[0]
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 80);
-            const bucket: Bucket = group.buckets.get(date) ?? {
-              messages: [],
-              truncated: false,
-            };
-            bucket.messages.push({
-              role,
-              time: local.slice(11, 16),
-              text: clean.text,
-            });
-            bucket.truncated ||= clean.truncated;
-            group.buckets.set(date, bucket);
-            groups.set(project, group);
           }
           if (!recognized || state.truncated) failures++;
           if (project === null) continue;

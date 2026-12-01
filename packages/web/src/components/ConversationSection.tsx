@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { MAX_CONVERSATIONS, mergeConversationSelection } from '@weekly-worklog/shared';
 
 const provider = (source: ConversationProvider) =>
-  source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : 'Kiro CLI';
+  source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : source === 'gemini' ? 'Gemini CLI' : 'Kiro CLI';
 const projectLabel = (project: string) =>
   project === '.' ? '작업 폴더' : project;
 
@@ -52,7 +52,7 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           <Icon name="note" />
           AI 대화
         </h3>
-        <span className="subtle">Codex · Kiro CLI · Claude Code</span>
+        <span className="subtle">Codex · Kiro CLI · Claude Code · Gemini CLI</span>
       </div>
       <p className="field-help conversation-help">
         {state.selected.length

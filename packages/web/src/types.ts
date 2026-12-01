@@ -19,6 +19,7 @@ import type {
   Publication,
   PublicationTask,
   PublicationPreview,
+  ResumePreview,
 } from '@weekly-worklog/shared/types';
 
 export type {
@@ -42,6 +43,7 @@ export type {
   Publication,
   PublicationTask,
   PublicationPreview,
+  ResumePreview,
 };
 export interface Draft {
   selected: string[];
@@ -53,6 +55,11 @@ export interface Draft {
 export interface WeeklySummary {
   markdown: string;
   sourceEntries: Entry[];
+}
+export interface ResumeSummary {
+  markdown: string;
+  since: string;
+  weeks: number;
 }
 export type View = 'preview' | 'markdown';
 export interface Model extends Range, Draft {
@@ -76,7 +83,10 @@ export interface Model extends Range, Draft {
     | 'summarize'
     | 'importNotion'
     | 'conversations'
-    | 'previewConversations';
+    | 'previewConversations'
+    | 'previewResume'
+    | 'resume'
+    | 'resumeNotion';
   conversations: ConversationItem[];
   conversationIds: string[];
   conversationPreview: ConversationPreview | null;
@@ -84,6 +94,14 @@ export interface Model extends Range, Draft {
   conversationStatus: string;
   conversationQuery: string;
   summary: WeeklySummary | null;
+  resume: ResumeSummary | null;
+  // Server-held Notion records for the next resume request; kept in memory only.
+  resumePreview: ResumePreview | null;
+  resumeMonths: number;
+  // 'record name = resume name' lines the user keeps in this browser.
+  resumeNames: string;
+  // The Notion page made from the current resume summary; kept in memory only.
+  resumePage: NotionPage | null;
   tab: View;
   query: string;
   noteDate: string;

@@ -5,6 +5,7 @@ import { Icon } from './components/Icon';
 import { SourcePanel } from './components/SourcePanel';
 import { DraftPanel } from './components/DraftPanel';
 import { WeeklySummaryPanel } from './components/WeeklySummaryPanel';
+import { ResumeSummaryPanel } from './components/ResumeSummaryPanel';
 import { Dialogs } from './components/Dialogs';
 
 export function App() {
@@ -176,7 +177,15 @@ export function App() {
           aria-live="polite"
           hidden={!state.message}
         >
-          {state.message}
+          <span>{state.message}</span>
+          <button
+            type="button"
+            className="message-close"
+            aria-label="알림 닫기"
+            onClick={() => worklog.patch({ message: '' })}
+          >
+            <Icon name="close" />
+          </button>
         </div>
         <div className="editor-layout">
           <SourcePanel worklog={worklog} />
@@ -186,6 +195,7 @@ export function App() {
           />
         </div>
         <WeeklySummaryPanel worklog={worklog} />
+        <ResumeSummaryPanel worklog={worklog} />
         <footer className="page-footer">
           <span>주간</span>
           <p>

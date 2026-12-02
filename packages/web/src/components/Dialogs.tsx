@@ -1,16 +1,191 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Worklog } from '../useWorklog';
-import { Button, IconButton, Link } from '@carbon/react';
+import { getBridgeConfig } from '../data';
+import { isRemoteHost } from '../demo';
+import type { BridgeConfig } from '../types';
+import { Button, IconButton, Link, TextInput } from '@carbon/react';
 import { ArrowRight, Close, Launch } from '@carbon/icons-react';
 import { PublicationReview } from './PublicationReview';
+
+function BridgeDialog({
+  bridgeRef,
+  worklog,
+}: {
+  bridgeRef: RefObject<HTMLDialogElement | null>;
+  worklog: Worklog;
+}) {
+  const defaultBridgeUrl = () => (isRemoteHost() ? 'http://127.0.0.1:4317' : '');
+  const [form, setForm] = useState<BridgeConfig>(() => {
+    const saved = getBridgeConfig();
+    return {
+      ...saved,
+      url: saved.url || defaultBridgeUrl(),
+    };
+  });
+  const [statusMessage, setStatusMessage] = useState('');
+  const busy = Boolean(worklog.state.busy);
+
+  const updateField = (field: keyof BridgeConfig, value: string) =>
+    setForm((prev) => ({ ...prev, [field]: value }));
+
+  const handleApply = async () => {
+    setStatusMessage('');
+    const error = await worklog.connectBridge(form);
+    if (error) {
+      setStatusMessage(error);
+      return;
+    }
+    bridgeRef.current?.close();
+  };
+
+  const handleReset = async () => {
+    setStatusMessage('');
+    await worklog.disconnectBridge();
+    setForm({
+      url: defaultBridgeUrl(),
+      token: '',
+      openaiApiKey: '',
+      openaiModel: '',
+      notionToken: '',
+      notionParentId: '',
+      notionResumeParentId: '',
+    });
+  };
+
+  return (
+    <dialog
+      id="bridge-dialog"
+      className="bridge-dialog"
+      ref={bridgeRef}
+      aria-labelledby="bridge-title"
+    >
+      <div className="dialog-heading">
+        <h2 id="bridge-title" tabIndex={-1}>로컬 브리지 · API 키 설정</h2>
+        <IconButton
+          kind="ghost"
+          id="close-bridge"
+          label="닫기"
+          align="left"
+          onClick={() => bridgeRef.current?.close()}
+        >
+          <Close />
+        </IconButton>
+      </div>
+      <p>
+        현재 상태: <strong>{worklog.state.serverStatus}</strong> · 키와 토큰은 이 브라우저 탭 메모리에만 보관되며 로컬 서버로만 전송됩니다.
+      </p>
+      <div className="bridge-section">
+        <h3 className="bridge-subheading">1. 내 컴퓨터 로컬 브리지 연결</h3>
+        <p className="bridge-help">
+          내 PC의 Git 저장소와 AI 대화를 사용하려면 터미널에서 <code>pnpm bridge</code>를 실행한 뒤 주소와 출력된 페어링 토큰을 입력하세요.
+        </p>
+        <div className="bridge-fields">
+          <TextInput
+            id="bridge-url"
+            labelText="로컬 브리지 주소"
+            placeholder="http://127.0.0.1:4317"
+            value={form.url}
+            disabled={busy}
+            onChange={(event) => updateField('url', event.target.value)}
+          />
+          <TextInput
+            id="bridge-token"
+            type="password"
+            labelText="브리지 페어링 토큰"
+            placeholder="터미널에 표시된 64자리 토큰"
+            value={form.token}
+            disabled={busy}
+            onChange={(event) => updateField('token', event.target.value)}
+          />
+        </div>
+      </div>
+      <div className="bridge-section">
+        <h3 className="bridge-subheading">2. 개인 API 키 · 노션 설정 (선택)</h3>
+        <p className="bridge-help">
+          비워두면 로컬 서버의 <code>.env</code> 설정을 그대로 사용합니다.
+        </p>
+        <div className="bridge-fields">
+          <TextInput
+            id="byok-openai-key"
+            type="password"
+            labelText="OpenAI API Key"
+            placeholder="sk-..."
+            value={form.openaiApiKey}
+            disabled={busy}
+            onChange={(event) => updateField('openaiApiKey', event.target.value)}
+          />
+          <TextInput
+            id="byok-openai-model"
+            labelText="OpenAI Model (선택)"
+            placeholder="gpt-5-mini"
+            value={form.openaiModel}
+            disabled={busy}
+            onChange={(event) => updateField('openaiModel', event.target.value)}
+          />
+          <TextInput
+            id="byok-notion-token"
+            type="password"
+            labelText="Notion Token"
+            placeholder="ntn_... 또는 secret_..."
+            value={form.notionToken}
+            disabled={busy}
+            onChange={(event) => updateField('notionToken', event.target.value)}
+          />
+          <TextInput
+            id="byok-notion-parent"
+            labelText="Notion 주간업무 상위 페이지 ID"
+            placeholder="32자리 페이지 ID"
+            value={form.notionParentId}
+            disabled={busy}
+            onChange={(event) => updateField('notionParentId', event.target.value)}
+          />
+          <TextInput
+            id="byok-notion-resume-parent"
+            labelText="Notion 이력서 상위 페이지 ID (선택)"
+            placeholder="32자리 페이지 ID"
+            value={form.notionResumeParentId}
+            disabled={busy}
+            onChange={(event) => updateField('notionResumeParentId', event.target.value)}
+          />
+        </div>
+      </div>
+      {statusMessage && (
+        <p className="connection-message error" role="alert">
+          {statusMessage}
+        </p>
+      )}
+      <div className="bridge-actions">
+        <Button
+          kind="secondary"
+          id="bridge-reset-button"
+          disabled={busy}
+          onClick={() => void handleReset()}
+        >
+          초기화
+        </Button>
+        <Button
+          kind="primary"
+          id="bridge-apply-button"
+          renderIcon={ArrowRight}
+          disabled={busy}
+          onClick={() => void handleApply()}
+        >
+          {worklog.state.busy === 'connect' ? '연결 확인 중…' : '연결 / 적용'}
+        </Button>
+      </div>
+    </dialog>
+  );
+}
 
 export function Dialogs({
   settingsRef,
   helpRef,
+  bridgeRef,
   worklog,
 }: {
   settingsRef: RefObject<HTMLDialogElement | null>;
   helpRef: RefObject<HTMLDialogElement | null>;
+  bridgeRef: RefObject<HTMLDialogElement | null>;
   worklog: Worklog;
 }) {
   const generationRef = useRef<HTMLDialogElement>(null);
@@ -24,6 +199,7 @@ export function Dialogs({
 
   return (
     <>
+      <BridgeDialog bridgeRef={bridgeRef} worklog={worklog} />
       <PublicationReview worklog={worklog} />
       <dialog
         id="generation-dialog"

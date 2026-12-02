@@ -3,6 +3,7 @@ import {
 } from '@weekly-worklog/shared';
 import type {
   Bootstrap,
+  BridgeConfig,
   Collection,
   CollectionDiagnostic,
   Commit,
@@ -498,23 +499,109 @@ export function parsePublication(value: unknown, range: Range): Publication {
 export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : '요청을 처리하지 못했어요.';
 
+const bridgeUrlError =
+  '로컬 브리지 주소는 http://127.0.0.1:포트 형식만 사용할 수 있어요.';
+
+export const normalizeBridgeUrl = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(bridgeUrlError);
+  }
+  const port = Number(parsed.port);
+  requireValue(
+    parsed.protocol === 'http:' &&
+      ['127.0.0.1', 'localhost'].includes(parsed.hostname) &&
+      parsed.port !== '' &&
+      Number.isInteger(port) &&
+      port >= 1024 &&
+      port <= 65535 &&
+      parsed.pathname === '/' &&
+      parsed.search === '' &&
+      parsed.hash === '' &&
+      !parsed.username &&
+      !parsed.password,
+    bridgeUrlError,
+  );
+  return `${parsed.protocol}//${parsed.host}`;
+};
+
+const emptyBridgeConfig = (): BridgeConfig => ({
+  url: '',
+  token: '',
+  openaiApiKey: '',
+  openaiModel: '',
+  notionToken: '',
+  notionParentId: '',
+  notionResumeParentId: '',
+});
+
+// Kept only in page memory so tokens and API keys are never persisted to browser storage.
+let bridgeConfig: BridgeConfig = emptyBridgeConfig();
+
+export const getBridgeConfig = (): BridgeConfig => ({ ...bridgeConfig });
+
+export const setBridgeConfig = (next: BridgeConfig): BridgeConfig => {
+  bridgeConfig = {
+    url: normalizeBridgeUrl(next.url),
+    token: next.token.trim(),
+    openaiApiKey: next.openaiApiKey.trim(),
+    openaiModel: next.openaiModel.trim(),
+    notionToken: next.notionToken.trim(),
+    notionParentId: next.notionParentId.trim(),
+    notionResumeParentId: next.notionResumeParentId.trim(),
+  };
+  return getBridgeConfig();
+};
+
+export const clearBridgeConfig = (): void => {
+  bridgeConfig = emptyBridgeConfig();
+};
+
 export async function api(path: string, body?: unknown): Promise<unknown> {
+  const headers: Record<string, string> = {};
+  if (bridgeConfig.url && bridgeConfig.token) {
+    headers['X-Worklog-Bridge-Token'] = bridgeConfig.token;
+  }
+  if (bridgeConfig.openaiApiKey) {
+    headers['X-Worklog-OpenAI-Key'] = bridgeConfig.openaiApiKey;
+  }
+  if (bridgeConfig.openaiModel) {
+    headers['X-Worklog-OpenAI-Model'] = bridgeConfig.openaiModel;
+  }
+  if (bridgeConfig.notionToken) {
+    headers['X-Worklog-Notion-Token'] = bridgeConfig.notionToken;
+  }
+  if (bridgeConfig.notionParentId) {
+    headers['X-Worklog-Notion-Parent-Id'] = bridgeConfig.notionParentId;
+  }
+  if (bridgeConfig.notionResumeParentId) {
+    headers['X-Worklog-Notion-Resume-Parent-Id'] = bridgeConfig.notionResumeParentId;
+  }
+  if (body) {
+    headers['Content-Type'] = 'application/json';
+  }
   let response: Response;
   try {
-    response = await fetch(path, {
-      credentials: 'same-origin',
+    response = await fetch(`${bridgeConfig.url}${path}`, {
+      credentials: bridgeConfig.url ? 'omit' : 'same-origin',
       signal: AbortSignal.timeout(['/api/generate', '/api/summarize', '/api/resume', '/api/resume/preview'].includes(path) ? 300000 : 180000),
+      ...(Object.keys(headers).length ? { headers } : {}),
       ...(body
         ? {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }
         : {}),
     });
   } catch {
     throw new Error(
-      '서버 응답을 확인하지 못했어요. 서버가 실행 중인지 확인해주세요. 노션 반영 중이었다면 다시 시도할 때 중복 여부를 먼저 확인합니다.',
+      bridgeConfig.url
+        ? '로컬 브리지에 연결하지 못했어요. 터미널에서 브리지 서버가 실행 중인지, 주소와 토큰이 맞는지 확인해주세요.'
+        : '서버 응답을 확인하지 못했어요. 서버가 실행 중인지 확인해주세요. 노션 반영 중이었다면 다시 시도할 때 중복 여부를 먼저 확인합니다.',
     );
   }
   const data: unknown = await response.json().catch(() => ({}));

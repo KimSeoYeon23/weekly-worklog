@@ -62,11 +62,22 @@ export interface ResumeSummary {
   weeks: number;
 }
 export type View = 'preview' | 'markdown';
+export interface BridgeConfig {
+  url: string;
+  token: string;
+  openaiApiKey: string;
+  openaiModel: string;
+  notionToken: string;
+  notionParentId: string;
+  notionResumeParentId: string;
+}
 export interface Model extends Range, Draft {
   repositories: Repository[];
   repositoryWarnings: string[];
   serverReady: boolean;
   serverStatus: string;
+  demoMode: boolean;
+  bridgeConnected: boolean;
   rootLabel: string;
   configured: boolean;
   aiConfigured: boolean;

@@ -12,7 +12,9 @@ import {
 } from '@weekly-worklog/shared';
 import {
   api,
+  clearBridgeConfig,
   errorMessage,
+  getBridgeConfig,
   parseBootstrap,
   parseCollection,
   parseDraft,
@@ -28,8 +30,28 @@ import {
   parseStoredResume,
   parseResumePreview,
   parseResumePage,
+  setBridgeConfig,
 } from './data';
-import type { Draft, Model, Range, ResumeSummary, WeeklySummary } from './types';
+import {
+  demoBootstrap,
+  demoCollect,
+  demoConversationPreview,
+  demoConversations,
+  demoGenerateDraft,
+  demoImportNotion,
+  demoMakeResume,
+  demoPreviewResume,
+  demoSummarize,
+  isRemoteHost,
+} from './demo';
+import type {
+  BridgeConfig,
+  Draft,
+  Model,
+  Range,
+  ResumeSummary,
+  WeeklySummary,
+} from './types';
 
 const unsavedDrafts = new Map<string, string>();
 let browserStorage: Storage | undefined;
@@ -125,6 +147,8 @@ export function useWorklog() {
       repositoryWarnings: [],
       serverReady: false,
       serverStatus: '로컬 서버 연결 중',
+      demoMode: false,
+      bridgeConnected: false,
       rootLabel: '불러오는 중',
       configured: false,
       aiConfigured: false,
@@ -206,30 +230,63 @@ export function useWorklog() {
 
   async function loadServer() {
     const data = parseBootstrap(await api('/api/bootstrap'));
+    const bridgeActive = Boolean(getBridgeConfig().url);
     patch({
       repositories: data.repositories,
       repositoryWarnings: data.repositoryWarnings,
       serverReady: true,
+      demoMode: false,
+      bridgeConnected: bridgeActive,
       configured: data.notionConfigured,
       aiConfigured: data.aiConfigured,
       rootLabel: data.rootLabel,
-      serverStatus: '로컬에서 실행 중',
+      serverStatus: bridgeActive ? '로컬 브리지 연결됨' : '로컬에서 실행 중',
       selected: current.current.selected
         .filter((id) => data.repositories.some((repo) => repo.id === id))
         .slice(0, 20),
     });
   }
 
+  function enterDemoMode(notice?: string) {
+    const data = demoBootstrap();
+    const restoredSelected = current.current.selected.filter((id) =>
+      data.repositories.some((repo) => repo.id === id),
+    );
+    const nextSelected = restoredSelected.length
+      ? restoredSelected
+      : data.repositories.map((repo) => repo.id);
+    patch({
+      repositories: data.repositories,
+      repositoryWarnings: data.repositoryWarnings,
+      serverReady: true,
+      demoMode: true,
+      bridgeConnected: false,
+      configured: data.notionConfigured,
+      aiConfigured: data.aiConfigured,
+      rootLabel: data.rootLabel,
+      serverStatus: '데모 모드',
+      selected: nextSelected,
+      message:
+        notice ??
+        '데모 모드로 열렸어요. 샘플 데이터로 체험하거나 우측 상단 설정에서 내 로컬 브리지·API 키를 연결해보세요.',
+      messageError: false,
+    });
+  }
+
   useEffect(() => {
     let active = true;
     void loadServer().catch((error: unknown) => {
-      if (active)
-        patch({
-          serverStatus: '서버 연결 필요',
-          rootLabel: '연결 필요',
-          message: errorMessage(error),
-          messageError: true,
-        });
+      if (!active) return;
+      if (isRemoteHost() && !getBridgeConfig().url) {
+        enterDemoMode();
+        return;
+      }
+      patch({
+        serverStatus: '서버 연결 필요',
+        rootLabel: '연결 필요',
+        message: errorMessage(error),
+        messageError: true,
+      });
     });
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!unsavedDrafts.size) return;
@@ -304,14 +361,14 @@ export function useWorklog() {
       collectionDiagnostics: [],
     });
     try {
-      const result = parseCollection(
-        await api('/api/collect', {
-          repositories: source.selected,
-          start: source.start,
-          end: source.end,
-        }),
-        source,
-      );
+      const raw = source.demoMode
+        ? demoCollect(source, source.selected)
+        : await api('/api/collect', {
+            repositories: source.selected,
+            start: source.start,
+            end: source.end,
+          });
+      const result = parseCollection(raw, source);
       updateDraft(
         { commits: result.commits },
         {
@@ -383,18 +440,18 @@ export function useWorklog() {
       return;
     patch({ busy: 'generate', message: '', messageError: false });
     try {
-      const result = parseGeneratedDraft(
-        await api('/api/generate', {
-          start: source.start,
-          end: source.end,
-          commits: source.commits,
-          notes: source.notes,
-          ...(source.conversationPreview
-            ? { conversationPreviewId: source.conversationPreview.previewId }
-            : {}),
-        }),
-        source,
-      );
+      const raw = source.demoMode
+        ? demoGenerateDraft(source, source.commits, source.notes)
+        : await api('/api/generate', {
+            start: source.start,
+            end: source.end,
+            commits: source.commits,
+            notes: source.notes,
+            ...(source.conversationPreview
+              ? { conversationPreviewId: source.conversationPreview.previewId }
+              : {}),
+          });
+      const result = parseGeneratedDraft(raw, source);
       for (const entry of result.entries) markdownBlocks(entry.markdown);
       updateDraft(
         { entries: result.entries, edited: false },
@@ -427,7 +484,10 @@ export function useWorklog() {
     patch({ busy: 'importNotion', message: '', messageError: false });
     try {
       const query = new URLSearchParams({ start: source.start, end: source.end });
-      const result = parseNotionEntries(await api(`/api/notion/entries?${query}`), source);
+      const raw = source.demoMode
+        ? demoImportNotion(source)
+        : await api(`/api/notion/entries?${query}`);
+      const result = parseNotionEntries(raw, source);
       for (const entry of result.entries) markdownBlocks(entry.markdown);
       updateDraft({ entries: result.entries, edited: false }, {
         page: result.page,
@@ -461,13 +521,14 @@ export function useWorklog() {
       const sourceEntries = source.entries
         .filter((entry) => entry.markdown.trim())
         .map(({ date, markdown }) => ({ date, markdown }));
-      const result = parseGeneratedSummary(
-        await api('/api/summarize', {
-          start: source.start,
-          end: source.end,
-          entries: sourceEntries,
-        }),
-      );
+      const raw = source.demoMode
+        ? demoSummarize(sourceEntries)
+        : await api('/api/summarize', {
+            start: source.start,
+            end: source.end,
+            entries: sourceEntries,
+          });
+      const result = parseGeneratedSummary(raw);
       markdownBlocks(result.markdown);
       updateSummary(
         { markdown: result.markdown, sourceEntries },
@@ -497,7 +558,10 @@ export function useWorklog() {
     const months = source.resumeMonths;
     patch({ busy: 'previewResume', resumePreview: null, message: '', messageError: false });
     try {
-      const resumePreview = parseResumePreview(await api('/api/resume/preview', { months }));
+      const raw = source.demoMode
+        ? demoPreviewResume(source, months)
+        : await api('/api/resume/preview', { months });
+      const resumePreview = parseResumePreview(raw);
       // A period changed during the read makes this result stale.
       if (current.current.resumeMonths === months) patch({ resumePreview });
     } catch (error) {
@@ -518,8 +582,11 @@ export function useWorklog() {
       return;
     patch({ busy: 'resume', message: '', messageError: false });
     try {
+      const raw = source.demoMode
+        ? demoMakeResume(source.resumeMonths)
+        : await api('/api/resume', { previewId: preview.previewId, names: source.resumeNames });
       const result = parseGeneratedSummary(
-        await api('/api/resume', { previewId: preview.previewId, names: source.resumeNames }),
+        raw,
         '이력서용 요약',
       );
       markdownBlocks(result.markdown);
@@ -541,11 +608,18 @@ export function useWorklog() {
     }
   };
 
+  const demoNotionWriteNotice =
+    '데모 모드에서는 실제 노션에 저장하지 않아요. 우측 상단에서 로컬 브리지를 연결하면 내 노션에 반영할 수 있어요.';
+
   // Creates the summary as a new Notion child page only on this explicit click; an existing page of the same period is reused.
   const createResumePage = async () => {
     const source = current.current;
     const resume = source.resume;
     if (source.busy || !resume) return;
+    if (source.demoMode) {
+      notify(demoNotionWriteNotice);
+      return;
+    }
     patch({ busy: 'resumeNotion', message: '', messageError: false });
     try {
       const { page, created } = parseResumePage(await api('/api/resume/notion', { markdown: resume.markdown }));
@@ -570,14 +644,14 @@ export function useWorklog() {
       conversationStatus: '로컬 대화 기록을 확인하고 있어요…',
     });
     try {
-      const result = parseConversations(
-        await api('/api/conversations', {
-          start: source.start,
-          end: source.end,
-          repositories: source.selected,
-        }),
-        source,
-      );
+      const raw = source.demoMode
+        ? demoConversations(source)
+        : await api('/api/conversations', {
+            start: source.start,
+            end: source.end,
+            repositories: source.selected,
+          });
+      const result = parseConversations(raw, source);
       patch({
         conversations: result.conversations,
         conversationWarnings: result.warnings,
@@ -616,14 +690,14 @@ export function useWorklog() {
       conversationStatus: '선택한 대화를 미리보기로 준비하고 있어요…',
     });
     try {
-      const preview = parseConversationPreview(
-        await api('/api/conversations/preview', {
-          start: source.start,
-          end: source.end,
-          ids: source.conversationIds,
-        }),
-        source,
-      );
+      const raw = source.demoMode
+        ? demoConversationPreview(source, source.conversationIds)
+        : await api('/api/conversations/preview', {
+            start: source.start,
+            end: source.end,
+            ids: source.conversationIds,
+          });
+      const preview = parseConversationPreview(raw, source);
       patch({
         conversationPreview: preview,
         conversationStatus: `${preview.characters.toLocaleString()}자의 대화 자료를 준비했어요. 아래 내용을 확인한 뒤 AI 초안을 만들어주세요.`,
@@ -665,6 +739,13 @@ export function useWorklog() {
 
   async function checkNotion() {
     if (current.current.busy) return;
+    if (current.current.demoMode) {
+      patch({
+        connectionMessage:
+          '데모 모드예요. 우측 상단 설정에서 로컬 브리지를 연결하면 내 노션 페이지 연결을 확인할 수 있어요.',
+      });
+      return;
+    }
     patch({
       busy: 'connect',
       connectionMessage: '연결과 주차 페이지를 확인하고 있어요…',
@@ -693,6 +774,10 @@ export function useWorklog() {
   async function previewPublish() {
     if (current.current.busy) return;
     const source = current.current;
+    if (source.demoMode) {
+      notify(demoNotionWriteNotice);
+      return;
+    }
     patch({ busy: 'previewPublish', publicationPreview: null, publicationSelected: [], message: '', messageError: false });
     try {
       const preview = parsePublicationPreview(await api('/api/publish/preview', {
@@ -715,6 +800,10 @@ export function useWorklog() {
   async function publish() {
     if (current.current.busy) return;
     const source = current.current;
+    if (source.demoMode) {
+      notify(demoNotionWriteNotice);
+      return;
+    }
     if (!source.publicationPreview || !source.publicationSelected.length) return;
     patch({ busy: 'publish', message: '', messageError: false });
     try {
@@ -745,6 +834,41 @@ export function useWorklog() {
     }
   }
 
+  async function connectBridge(config: BridgeConfig): Promise<string> {
+    const previous = getBridgeConfig();
+    patch({ busy: 'connect' });
+    try {
+      setBridgeConfig(config);
+      await loadServer();
+      const hasBridge = Boolean(getBridgeConfig().url);
+      notify(
+        hasBridge
+          ? '로컬 브리지와 연결했어요. 이제 내 컴퓨터의 Git·AI 대화·키 설정으로 작업할 수 있어요.'
+          : '입력한 API 키·노션 설정을 현재 브라우저 탭 메모리에 적용했어요.',
+      );
+      return '';
+    } catch (error) {
+      setBridgeConfig(previous);
+      return errorMessage(error);
+    } finally {
+      patch({ busy: '' });
+    }
+  }
+
+  async function disconnectBridge() {
+    clearBridgeConfig();
+    if (isRemoteHost()) {
+      enterDemoMode('로컬 브리지 연결과 메모리의 키를 초기화해 데모 모드로 돌아왔어요.');
+      return;
+    }
+    try {
+      await loadServer();
+      notify('브리지·키 오버라이드 설정을 초기화했어요.');
+    } catch (error) {
+      notify(errorMessage(error), true);
+    }
+  }
+
   return {
     state,
     patch,
@@ -763,6 +887,8 @@ export function useWorklog() {
     createResumePage,
     importNotion,
     updateSummary,
+    connectBridge,
+    disconnectBridge,
     copy: () =>
       copyText(
         toMarkdown(current.current.entries),

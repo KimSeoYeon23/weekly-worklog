@@ -51,7 +51,7 @@ export interface GeneratedSummary {
   markdown: string;
   model: string;
 }
-export type ConversationProvider = 'codex' | 'kiro' | 'claude' | 'gemini';
+export type ConversationProvider = 'codex' | 'kiro' | 'claude' | 'gemini' | 'antigravity';
 export interface ConversationItem {
   id: string;
   source: ConversationProvider;

@@ -4,8 +4,10 @@ import type { Stats } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes, createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import {
   requireValue, validateRange, MAX_CONVERSATIONS,
@@ -13,7 +15,7 @@ import {
 import { listRepositories } from './git.ts';
 import { redactSensitiveText } from './redact.ts';
 
-export type ConversationProvider = 'codex' | 'kiro' | 'claude' | 'gemini';
+export type ConversationProvider = 'codex' | 'kiro' | 'claude' | 'gemini' | 'antigravity';
 export interface ConversationSource {
   source: ConversationProvider;
   project: string;
@@ -81,8 +83,12 @@ interface ConversationLine {
   [field: string]: unknown;
   type?: string;
   kind?: string;
+  source?: unknown;
   timestamp?: unknown;
+  created_at?: unknown;
   cwd?: unknown;
+  content?: unknown;
+  tool_calls?: unknown;
   sessionId?: unknown;
   session_id?: unknown;
   origin?: { kind?: unknown } | null;
@@ -109,6 +115,7 @@ export interface ConversationOptions {
   kiroV3Root?: string;
   claudeRoot?: string;
   geminiRoot?: string;
+  antigravityRoot?: string;
   listKiroSessions?: () => Promise<unknown>;
   now?: () => number;
 }
@@ -121,7 +128,7 @@ const opaqueId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const nativeId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
-const labels: Record<ConversationProvider, string> = { codex: 'Codex', kiro: 'Kiro', claude: 'Claude Code', gemini: 'Gemini CLI' };
+const labels: Record<ConversationProvider, string> = { codex: 'Codex', kiro: 'Kiro', claude: 'Claude Code', gemini: 'Gemini CLI', antigravity: 'Antigravity' };
 const maxFileBytes = 64 * 1024 * 1024;
 const ttl = 15 * 60 * 1000;
 const within = (root: string, path: string): boolean => {
@@ -559,6 +566,106 @@ function geminiSession(
   return { messages: [...messages.values()], malformed, subagent: metadata.kind === 'subagent' };
 }
 
+const antigravityUserText = (content: string): string => {
+  const requests = [...content.matchAll(/<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>/g)]
+    .map((match) => match[1].trim())
+    .filter(Boolean);
+  if (requests.length > 0) return requests.join('\n\n');
+  return content.trimStart().startsWith('<') ? '' : content.trim();
+};
+
+async function antigravityCandidates(
+  root: string,
+  projectFor: (cwd: unknown) => Promise<string | null>,
+): Promise<{ files: Candidate[]; partial: boolean }> {
+  let base: string;
+  try {
+    base = await realpath(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], partial: false };
+    throw error;
+  }
+  const dbPath = join(base, 'conversation_summaries.db');
+  try {
+    const dbStat = await lstat(dbPath);
+    if (!dbStat.isFile() || dbStat.isSymbolicLink()) return { files: [], partial: true };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], partial: false };
+    throw error;
+  }
+  const files: Candidate[] = [];
+  let partial = false;
+  const deadline = Date.now() + 5000;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  let rows: Record<string, unknown>[];
+  try {
+    rows = db
+      .prepare(
+        `SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth
+         FROM conversation_summaries
+         ORDER BY last_modified_time DESC
+         LIMIT 3000`,
+      )
+      .all() as Record<string, unknown>[];
+  } finally {
+    db.close();
+  }
+  for (const row of rows) {
+    if (Date.now() >= deadline) return { files, partial: true };
+    const conversationId = row.conversation_id;
+    if (!nativeId(conversationId)) {
+      partial = true;
+      continue;
+    }
+    if (
+      (typeof row.parent_conversation_id === 'string' && row.parent_conversation_id !== '') ||
+      Number(row.nesting_depth) > 0
+    ) {
+      continue;
+    }
+    let uris: unknown;
+    try {
+      uris = typeof row.workspace_uris === 'string' ? JSON.parse(row.workspace_uris) : null;
+    } catch {
+      partial = true;
+      continue;
+    }
+    if (!Array.isArray(uris)) {
+      partial = true;
+      continue;
+    }
+    let project: string | null = null;
+    for (const uri of uris) {
+      if (typeof uri !== 'string' || !uri.startsWith('file://')) continue;
+      let fsPath: string;
+      try {
+        fsPath = fileURLToPath(uri);
+      } catch {
+        continue;
+      }
+      const matched = await projectFor(fsPath);
+      if (matched !== null) {
+        project = matched;
+        break;
+      }
+    }
+    if (project === null) continue;
+    const transcriptPath = join(base, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    try {
+      const stat = await lstat(transcriptPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        partial = true;
+        continue;
+      }
+      files.push({ path: transcriptPath, base, source: 'antigravity', project, stat });
+      if (files.length >= 10000) return { files, partial: true };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+    }
+  }
+  return { files, partial };
+}
+
 export function createConversationStore({
   root,
   codexRoot = join(
@@ -577,6 +684,7 @@ export function createConversationStore({
   ),
   // Gemini CLI treats GEMINI_CLI_HOME as the home directory that holds `.gemini`.
   geminiRoot = join(process.env.GEMINI_CLI_HOME || homedir(), '.gemini', 'tmp'),
+  antigravityRoot = process.env.ANTIGRAVITY_HOME || join(homedir(), '.gemini', 'antigravity-cli'),
   listKiroSessions = defaultKiroSessions,
   now = Date.now,
   // The default keeps the old behavior: a missing root fails when a list is requested.
@@ -728,6 +836,14 @@ export function createConversationStore({
           warnings.push('Gemini CLI: 일부 로컬 기록의 형식·권한·탐색 한도를 확인하지 못했어요.');
       } catch {
         warnings.push('Gemini CLI: 로컬 대화 기록을 읽지 못했어요. 저장 폴더와 접근 권한을 확인해주세요.');
+      }
+      try {
+        const found = await antigravityCandidates(antigravityRoot, projectFor);
+        candidates.push(...found.files);
+        if (found.partial)
+          warnings.push('Antigravity: 일부 로컬 기록의 형식·권한·탐색 한도를 확인하지 못했어요.');
+      } catch {
+        warnings.push('Antigravity: 로컬 대화 기록을 읽지 못했어요. 저장 폴더와 접근 권한을 확인해주세요.');
       }
       const earliest = Date.parse(`${range.start}T00:00:00+09:00`);
       const latest = Date.parse(`${range.end}T00:00:00+09:00`) + 24 * 60 * 60 * 1000;
@@ -924,6 +1040,25 @@ export function createConversationStore({
               }
               role = value.type as Message['role'];
               timestamp = timeValue(value.timestamp);
+            } else if (candidate.source === 'antigravity') {
+              if (value.type === 'USER_INPUT' && value.source === 'USER_EXPLICIT') {
+                recognized = true;
+                if (typeof value.content !== 'string') continue;
+                text = antigravityUserText(value.content);
+                if (!text) continue;
+                role = 'user';
+                timestamp = timeValue(value.created_at);
+              } else if (value.type === 'PLANNER_RESPONSE' && value.source === 'MODEL') {
+                recognized = true;
+                if (Array.isArray(value.tool_calls) && value.tool_calls.length > 0) continue;
+                if (typeof value.content !== 'string' || !value.content.trim()) continue;
+                role = 'assistant';
+                text = value.content;
+                timestamp = timeValue(value.created_at);
+              } else if (value.type === 'SYSTEM_MESSAGE' || value.type === 'GENERIC') {
+                recognized = true;
+                continue;
+              } else continue;
             } else if (candidate.format === 'v3') {
               const message = value.payload;
               if (!record(message)) continue;

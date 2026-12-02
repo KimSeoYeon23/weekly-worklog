@@ -229,7 +229,7 @@ const positiveInteger = (value: unknown, max: number): value is number =>
 const appReference = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const conversationFields = (value: Record<string, unknown>) =>
-  (value.source === 'codex' || value.source === 'kiro' || value.source === 'claude' || value.source === 'gemini') &&
+  (value.source === 'codex' || value.source === 'kiro' || value.source === 'claude' || value.source === 'gemini' || value.source === 'antigravity') &&
   projectPath(value.project) &&
   typeof value.title === 'string' &&
   value.title.trim().length > 0 &&

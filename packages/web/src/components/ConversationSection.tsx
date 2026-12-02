@@ -6,7 +6,7 @@ import { Chat } from '@carbon/icons-react';
 import { MAX_CONVERSATIONS, mergeConversationSelection } from '@weekly-worklog/shared';
 
 const provider = (source: ConversationProvider) =>
-  source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : source === 'gemini' ? 'Gemini CLI' : 'Kiro CLI';
+  source === 'claude' ? 'Claude Code' : source === 'codex' ? 'Codex' : source === 'gemini' ? 'Gemini CLI' : source === 'antigravity' ? 'Antigravity' : 'Kiro CLI';
 const projectLabel = (project: string) =>
   project === '.' ? '작업 폴더' : project;
 
@@ -53,7 +53,7 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           <Chat />
           AI 대화
         </h3>
-        <span className="subtle conversation-tools">Codex · Kiro CLI · Claude Code · Gemini CLI</span>
+        <span className="subtle conversation-tools">Codex · Kiro CLI · Claude Code · Gemini CLI · Antigravity</span>
       </div>
       <p className="field-help conversation-help">
         {state.selected.length

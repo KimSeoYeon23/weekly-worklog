@@ -431,7 +431,7 @@ function sourceReference(source: Source): string {
   if (source.type === 'commit')
     return `${redactSensitiveText(source.repository)} · ${source.hash.slice(0, 7)}`;
   if (source.type === 'conversation')
-    return `${source.source === 'claude' ? 'Claude Code' : source.source === 'codex' ? 'Codex' : source.source === 'gemini' ? 'Gemini CLI' : 'Kiro'} 대화 · ${source.project === '.' ? '작업 폴더' : source.project} · ${source.date.replaceAll('-', '.')}`;
+    return `${source.source === 'claude' ? 'Claude Code' : source.source === 'codex' ? 'Codex' : source.source === 'gemini' ? 'Gemini CLI' : source.source === 'antigravity' ? 'Antigravity' : 'Kiro'} 대화 · ${source.project === '.' ? '작업 폴더' : source.project} · ${source.date.replaceAll('-', '.')}`;
   return `메모 ${source.date.replaceAll('-', '.')} ${source.line}행`;
 }
 
@@ -1077,7 +1077,7 @@ export function createDraftGenerator({
               for (const [index, item] of conversations.entries()) {
                 requireValue(
                   record(item) &&
-                    ['codex', 'kiro', 'claude', 'gemini'].includes(item.source as string) &&
+                    ['codex', 'kiro', 'claude', 'gemini', 'antigravity'].includes(item.source as string) &&
                     typeof item.project === 'string' &&
                     item.project.length <= 1024 &&
                     typeof item.title === 'string' &&

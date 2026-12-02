@@ -19,6 +19,7 @@ interface AppOptions {
   root?: string;
   token?: string;
   parentId?: string;
+  resumeParentId?: string;
   openaiApiKey?: string;
   openaiModel?: string;
   openaiContextWindow?: number;
@@ -39,12 +40,15 @@ const assets: Record<string, [file: string, contentType: string]> = {
   '/app.css': ['dist/app.css', 'text/css'],
   '/app.js': ['dist/app.js', 'text/javascript'],
   '/favicon.svg': ['public/favicon.svg', 'image/svg+xml'],
+  // Pretendard (Hangul and Latin, every weight in one variable file), served from the installed package.
+  '/fonts/PretendardVariable.woff2': ['node_modules/pretendard/dist/web/variable/woff2/PretendardVariable.woff2', 'font/woff2'],
 };
 
 export function createApp({
   root = resolve(directory, '..'),
   token,
   parentId,
+  resumeParentId,
   openaiApiKey,
   openaiModel,
   openaiContextWindow,
@@ -53,7 +57,7 @@ export function createApp({
   conversationOptions,
 }: AppOptions = {}) {
   const session = randomBytes(32).toString('hex');
-  const notion = createNotion({ token, parentId, fetchImpl: notionFetch });
+  const notion = createNotion({ token, parentId, resumeParentId, fetchImpl: notionFetch });
   const conversations = createConversationStore({
     ...conversationOptions,
     root,
@@ -70,7 +74,7 @@ export function createApp({
   return createServer(async (req, res) => {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -202,6 +206,12 @@ export function createApp({
             return json(200, await draftGenerator.generate(body));
           if (url.pathname === '/api/summarize')
             return json(200, await draftGenerator.summarize(body));
+          if (url.pathname === '/api/resume/preview')
+            return json(200, await notion.previewResume(body));
+          if (url.pathname === '/api/resume')
+            return json(200, await draftGenerator.resume({ ...notion.resumeInput(body.previewId), names: body.names }));
+          if (url.pathname === '/api/resume/notion')
+            return json(200, await notion.createResumePage(body));
           if (url.pathname === '/api/conversations')
             return json(200, await conversations.list(body));
           if (url.pathname === '/api/conversations/preview')
@@ -216,7 +226,11 @@ export function createApp({
       );
       const [file, contentType] = assets[url.pathname];
       const content = await readFile(resolve(webDirectory, file));
-      res.writeHead(200, { 'Content-Type': `${contentType}; charset=utf-8` });
+      res.writeHead(200, {
+        'Content-Type': contentType.startsWith('font/')
+          ? contentType
+          : `${contentType}; charset=utf-8`,
+      });
       res.end(content);
     } catch (error) {
       const failure = error as Partial<StatusError>;
@@ -242,6 +256,7 @@ export function startServer() {
     root,
     token: process.env.NOTION_TOKEN,
     parentId: process.env.NOTION_PARENT_PAGE_ID,
+    resumeParentId: process.env.NOTION_RESUME_PARENT_PAGE_ID,
     openaiApiKey: process.env.OPENAI_API_KEY,
     openaiModel: process.env.OPENAI_MODEL || undefined,
     openaiContextWindow: parseContextWindow(process.env.OPENAI_CONTEXT_WINDOW),

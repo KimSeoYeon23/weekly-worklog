@@ -51,7 +51,7 @@ export interface GeneratedSummary {
   markdown: string;
   model: string;
 }
-export type ConversationProvider = 'codex' | 'kiro' | 'claude';
+export type ConversationProvider = 'codex' | 'kiro' | 'claude' | 'gemini' | 'antigravity';
 export interface ConversationItem {
   id: string;
   source: ConversationProvider;
@@ -115,5 +115,18 @@ export interface PublicationPreview {
   page: NotionPage;
   items: (PublicationTask & { status: 'new' | 'changed' | 'unchanged'; matches: string[] })[];
   existing: PublicationTask[];
+  warnings: string[];
+}
+export interface ResumeWeek extends Range {
+  days: number;
+  characters: number;
+}
+export interface ResumePreview {
+  previewId: string;
+  since: string;
+  until: string;
+  weeks: ResumeWeek[];
+  emptyWeeks: Range[];
+  characters: number;
   warnings: string[];
 }

@@ -25,8 +25,11 @@ import {
   parseConversations,
   parseConversationPreview,
   parseNotionEntries,
+  parseStoredResume,
+  parseResumePreview,
+  parseResumePage,
 } from './data';
-import type { Draft, Model, Range, WeeklySummary } from './types';
+import type { Draft, Model, Range, ResumeSummary, WeeklySummary } from './types';
 
 const unsavedDrafts = new Map<string, string>();
 let browserStorage: Storage | undefined;
@@ -38,6 +41,16 @@ try {
 const key = (range: Range) => `weekly-worklog:v1:${range.start}:${range.end}`;
 const summaryKey = (range: Range) =>
   `weekly-worklog:summary:v1:${range.start}:${range.end}`;
+const resumeKey = 'weekly-worklog:resume:v1';
+const resumeNamesKey = 'weekly-worklog:resume-names:v1';
+const restoreResume = () => {
+  try {
+    const raw = readDraft(browserStorage, unsavedDrafts, resumeKey);
+    return raw ? parseStoredResume(raw) : null;
+  } catch {
+    return null;
+  }
+};
 const initialNoteDate = (range: Range) =>
   validateRange(range.start, range.end).includes(kstDate())
     ? kstDate()
@@ -103,6 +116,11 @@ export function useWorklog() {
       ...range,
       ...restore(range, []),
       ...emptyConversations(),
+      resume: restoreResume(),
+      resumePreview: null,
+      resumeMonths: 3,
+      resumeNames: readDraft(browserStorage, unsavedDrafts, resumeNamesKey) ?? '',
+      resumePage: null,
       repositories: [],
       repositoryWarnings: [],
       serverReady: false,
@@ -472,6 +490,77 @@ export function useWorklog() {
     }
   }
 
+  // Reads the Notion week pages of the chosen period on the server; nothing is sent to OpenAI yet.
+  const previewResume = async () => {
+    const source = current.current;
+    if (source.busy) return;
+    const months = source.resumeMonths;
+    patch({ busy: 'previewResume', resumePreview: null, message: '', messageError: false });
+    try {
+      const resumePreview = parseResumePreview(await api('/api/resume/preview', { months }));
+      // A period changed during the read makes this result stale.
+      if (current.current.resumeMonths === months) patch({ resumePreview });
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  };
+
+  const makeResume = async () => {
+    const source = current.current;
+    const preview = source.resumePreview;
+    if (source.busy || !preview) return;
+    if (
+      source.resume &&
+      !window.confirm('이력서용 요약을 다시 만들까요? 기존 이력서용 요약은 교체됩니다.')
+    )
+      return;
+    patch({ busy: 'resume', message: '', messageError: false });
+    try {
+      const result = parseGeneratedSummary(
+        await api('/api/resume', { previewId: preview.previewId, names: source.resumeNames }),
+        '이력서용 요약',
+      );
+      markdownBlocks(result.markdown);
+      const resume: ResumeSummary = { markdown: result.markdown, since: preview.since, weeks: preview.weeks.length };
+      patchStored(
+        {
+          ...current.current,
+          resume,
+          resumePage: null,
+          message: `노션 ${preview.weeks.length}주 기록으로 이력서용 요약을 만들었어요. 원문과 비교해 결과 수치를 검토해주세요.`,
+          messageError: false,
+        },
+        writeDraft(browserStorage, unsavedDrafts, resumeKey, JSON.stringify(resume)),
+      );
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  };
+
+  // Creates the summary as a new Notion child page only on this explicit click; an existing page of the same period is reused.
+  const createResumePage = async () => {
+    const source = current.current;
+    const resume = source.resume;
+    if (source.busy || !resume) return;
+    patch({ busy: 'resumeNotion', message: '', messageError: false });
+    try {
+      const { page, created } = parseResumePage(await api('/api/resume/notion', { markdown: resume.markdown }));
+      // A summary replaced during the request belongs to another page.
+      if (current.current.resume === resume) patch({ resumePage: page });
+      notify(created
+        ? `노션에 '${page.title}' 페이지를 만들었어요.`
+        : `노션에 '${page.title}' 페이지가 이미 있어 새로 만들지 않았어요.`);
+    } catch (error) {
+      notify(errorMessage(error), true);
+    } finally {
+      patch({ busy: '' });
+    }
+  };
+
   async function loadConversations() {
     if (current.current.busy) return;
     const source = current.current;
@@ -669,6 +758,9 @@ export function useWorklog() {
     selectConversations,
     previewConversations,
     summarize,
+    previewResume,
+    makeResume,
+    createResumePage,
     importNotion,
     updateSummary,
     copy: () =>
@@ -680,6 +772,15 @@ export function useWorklog() {
       copyText(
         current.current.summary?.markdown ?? '',
         '주간 요약 Markdown을 복사했어요.',
+      ),
+    updateResumeNames: (resumeNames: string) => {
+      writeDraft(browserStorage, unsavedDrafts, resumeNamesKey, resumeNames);
+      patch({ resumeNames });
+    },
+    copyResume: () =>
+      copyText(
+        current.current.resume?.markdown ?? '',
+        '이력서용 요약 Markdown을 복사했어요.',
       ),
     download,
     checkNotion,

@@ -11,6 +11,13 @@ import {
   summaryInstructions,
   renderSummary,
 } from './weekly-summary.ts';
+import {
+  resumeSources,
+  resumeSchema,
+  resumeInstructions,
+  resumeNames,
+  renderResume,
+} from './resume-summary.ts';
 import { redactSensitiveText } from './redact.ts';
 import type { Entry } from '@weekly-worklog/shared/types';
 import type { ConversationProvider } from './conversations.ts';
@@ -59,14 +66,11 @@ type TaskSchema = ObjectSchema<{
   verificationIds: StringList;
   remainingDetails: DetailSchema;
 }>;
-interface SchemaDefinitions {
-  sourceId: StringSchema;
-  issue?: IssueSchema | { anyOf: IssueSchema[] };
-  workDetailSourceId?: StringSchema;
-  conversationSourceId?: StringSchema;
-  fallbackSourceId?: StringSchema;
-  solution?: SolutionSchema | { anyOf: SolutionSchema[] };
-}
+// Keyed `<name>_<date>` so each date's task variants reference only that date's sources.
+type SchemaDefinitions = Record<
+  string,
+  StringSchema | IssueSchema | { anyOf: IssueSchema[] } | SolutionSchema | { anyOf: SolutionSchema[] }
+>;
 type TasksSchema = ObjectSchema<{
   tasks: ArraySchema<{ anyOf: TaskSchema[] }>;
 }> & { $defs?: SchemaDefinitions };
@@ -239,73 +243,83 @@ const schema: TasksSchema = {
 
 function schemaForSources(sources: Source[]): TasksSchema {
   const result = structuredClone(schema);
-  const conversationIds = sources
-    .filter((source) => source.type === 'conversation')
-    .map((source) => source.id);
-  const workIds = sources
-    .filter((source) =>
-      source.type !== 'note' || !source.hint || source.hint === 'solutionIds',
-    )
-    .map((source) => source.id);
-  result.$defs = {
-    sourceId: { type: 'string', enum: sources.map((source) => source.id) },
-  };
-  // Server-issued IDs use patterns here to stay within the provider's total enum budget.
-  const issueVariants = sources.filter((source): source is ConversationAiSource => source.type === 'conversation').map(source => {
-    const variant = structuredClone(issueSchema);
-    variant.properties.sourceId.pattern = `^${source.id}$`;
-    variant.properties.summaries.minItems = 1;
-    variant.properties.summaries.items.properties.evidenceId.pattern = `^(?:${source.evidence.map(part => part.id).join('|')})$`;
-    return variant;
-  });
-  const issueNoteIds = sources.filter(source =>
-    source.type === 'note' && (!source.hint || source.hint === 'issueIds'),
-  ).map(source => source.id);
-  if (issueNoteIds.length) {
-    const variant = structuredClone(issueSchema);
-    variant.properties.sourceId.pattern = `^(?:${issueNoteIds.join('|')})$`;
-    variant.properties.summaries.maxItems = 0;
-    issueVariants.push(variant);
+  const $defs: SchemaDefinitions = {};
+  const tasks: TaskSchema[] = [];
+  // Each date gets its own task variants and ID definitions, so a task can only cite sources from its own date.
+  for (const date of new Set(sources.map((source) => source.date))) {
+    const daily = sources.filter((source) => source.date === date);
+    const key = (name: string) => `${name}_${date.replaceAll('-', '')}`;
+    const ref = (name: string) => ({ $ref: `#/$defs/${key(name)}` });
+    const conversationIds = daily
+      .filter((source) => source.type === 'conversation')
+      .map((source) => source.id);
+    const workIds = daily
+      .filter((source) =>
+        source.type !== 'note' || !source.hint || source.hint === 'solutionIds',
+      )
+      .map((source) => source.id);
+    $defs[key('sourceId')] = { type: 'string', enum: daily.map((source) => source.id) };
+    // Server-issued IDs use patterns here to stay within the provider's total enum budget.
+    const issueVariants = daily.filter((source): source is ConversationAiSource => source.type === 'conversation').map(source => {
+      const variant = structuredClone(issueSchema);
+      variant.properties.sourceId.pattern = `^${source.id}$`;
+      variant.properties.summaries.minItems = 1;
+      variant.properties.summaries.items.properties.evidenceId.pattern = `^(?:${source.evidence.map(part => part.id).join('|')})$`;
+      return variant;
+    });
+    const issueNoteIds = daily.filter(source =>
+      source.type === 'note' && (!source.hint || source.hint === 'issueIds'),
+    ).map(source => source.id);
+    if (issueNoteIds.length) {
+      const variant = structuredClone(issueSchema);
+      variant.properties.sourceId.pattern = `^(?:${issueNoteIds.join('|')})$`;
+      variant.properties.summaries.maxItems = 0;
+      issueVariants.push(variant);
+    }
+    $defs[key('issue')] = issueVariants.length ? { anyOf: issueVariants } : issueSchema;
+    const fallbackIds = daily.filter(source =>
+      source.type !== 'conversation' && !source.context && workIds.includes(source.id),
+    ).map(source => source.id);
+    for (const [name, ids] of [
+      ['workDetailSourceId', workIds],
+      ['conversationSourceId', conversationIds],
+      ['fallbackSourceId', fallbackIds],
+    ] as const)
+      if (ids.length) $defs[key(name)] = { type: 'string', enum: ids };
+    const solutions: SolutionSchema[] = [];
+    for (const [reference, requiredField, allowsRemaining] of [
+      ['workDetailSourceId', 'workDetails', false],
+      ['conversationSourceId', 'workDetails', true],
+      ['conversationSourceId', 'remainingDetails', true],
+      ['fallbackSourceId', null, false],
+    ] as const) {
+      if (!$defs[key(reference)]) continue;
+      const variant = structuredClone(solutionSchema);
+      variant.properties.sourceIds.items = ref(reference);
+      if (requiredField) variant.properties[requiredField].minItems = 1;
+      if (requiredField !== 'workDetails') variant.properties.workDetails.maxItems = 0;
+      if (!allowsRemaining) variant.properties.remainingDetails.maxItems = 0;
+      solutions.push(variant);
+    }
+    // No solution is allowed for verification/issue-only inputs; keep its item schema valid.
+    $defs[key('solution')] = solutions.length ? { anyOf: solutions } : solutionSchema;
+    for (const base of schema.properties.tasks.items.anyOf) {
+      const variant = structuredClone(base);
+      const fields = variant.properties;
+      fields.date.enum = [date];
+      fields.issues.items = ref('issue');
+      fields.solutions.items = ref('solution');
+      fields.verificationIds.items = ref('sourceId');
+      if (!issueVariants.length) fields.issues.maxItems = 0;
+      if (!workIds.length) fields.solutions.maxItems = 0;
+      if (conversationIds.length)
+        fields.remainingDetails.items.properties.sourceIds.items = ref('conversationSourceId');
+      else fields.remainingDetails.maxItems = 0;
+      tasks.push(variant);
+    }
   }
-  result.$defs.issue = issueVariants.length ? { anyOf: issueVariants } : issueSchema;
-  if (workIds.length)
-    result.$defs.workDetailSourceId = { type: 'string', enum: workIds };
-  if (conversationIds.length)
-    result.$defs.conversationSourceId = { type: 'string', enum: conversationIds };
-  const fallbackIds = sources.filter(source =>
-    source.type !== 'conversation' && !source.context && workIds.includes(source.id),
-  ).map(source => source.id);
-  if (fallbackIds.length)
-    result.$defs.fallbackSourceId = { type: 'string', enum: fallbackIds };
-  result.$defs.solution = { anyOf: [] };
-  for (const [reference, requiredField, allowsRemaining] of [
-    ['workDetailSourceId', 'workDetails', false],
-    ['conversationSourceId', 'workDetails', true],
-    ['conversationSourceId', 'remainingDetails', true],
-    ['fallbackSourceId', null, false],
-  ] as const) {
-    if (!result.$defs[reference]) continue;
-    const variant = structuredClone(solutionSchema);
-    variant.properties.sourceIds.items = { $ref: `#/$defs/${reference}` };
-    if (requiredField) variant.properties[requiredField].minItems = 1;
-    if (requiredField !== 'workDetails') variant.properties.workDetails.maxItems = 0;
-    if (!allowsRemaining) variant.properties.remainingDetails.maxItems = 0;
-    result.$defs.solution.anyOf.push(variant);
-  }
-  // No solution is allowed for verification/issue-only inputs; keep its item schema valid.
-  if (!result.$defs.solution.anyOf.length) result.$defs.solution = solutionSchema;
-  for (const variant of result.properties.tasks.items.anyOf) {
-    const fields = variant.properties;
-    fields.date.enum = [...new Set(sources.map((source) => source.date))];
-    fields.verificationIds.items = { $ref: '#/$defs/sourceId' };
-    if (!issueVariants.length) fields.issues.maxItems = 0;
-    if (!workIds.length) fields.solutions.maxItems = 0;
-    if (conversationIds.length)
-      fields.remainingDetails.items.properties.sourceIds.items = {
-        $ref: '#/$defs/conversationSourceId',
-      };
-    else fields.remainingDetails.maxItems = 0;
-  }
+  result.$defs = $defs;
+  result.properties.tasks.items.anyOf = tasks;
   return result;
 }
 
@@ -417,7 +431,7 @@ function sourceReference(source: Source): string {
   if (source.type === 'commit')
     return `${redactSensitiveText(source.repository)} · ${source.hash.slice(0, 7)}`;
   if (source.type === 'conversation')
-    return `${source.source === 'claude' ? 'Claude Code' : source.source === 'codex' ? 'Codex' : 'Kiro'} 대화 · ${source.project === '.' ? '작업 폴더' : source.project} · ${source.date.replaceAll('-', '.')}`;
+    return `${source.source === 'claude' ? 'Claude Code' : source.source === 'codex' ? 'Codex' : source.source === 'gemini' ? 'Gemini CLI' : source.source === 'antigravity' ? 'Antigravity' : 'Kiro'} 대화 · ${source.project === '.' ? '작업 폴더' : source.project} · ${source.date.replaceAll('-', '.')}`;
   return `메모 ${source.date.replaceAll('-', '.')} ${source.line}행`;
 }
 
@@ -574,11 +588,9 @@ function renderTasks(
         Object.keys(issue).length === 3 &&
         typeof issue.sourceId === 'string' &&
         source?.type === 'conversation' &&
-        summaries.length < maxIssuesPerConversation &&
         typeof issue.text === 'string' &&
         issue.text.trim() &&
         Array.from(issue.text).length <= maxDescriptionLength &&
-        !summaries.includes(issue.text.trim()) &&
         !/[\x00-\x1f\x7f]/.test(issue.text) &&
         issue.text.trim() !== source.title.trim() &&
         typeof issue.evidenceId === 'string' &&
@@ -592,6 +604,8 @@ function renderTasks(
       502,
     );
     requireValue(/[가-힣]/.test(issue.text), languageError, 502);
+    // Models repeat or split one conversation across entries and tasks; checked summaries past the first three distinct ones are dropped.
+    if (summaries.includes(issue.text.trim()) || summaries.length >= maxIssuesPerConversation) continue;
     summaries.push(issue.text.trim());
     conversationIssues.set(issue.sourceId, summaries);
   }
@@ -1063,7 +1077,7 @@ export function createDraftGenerator({
               for (const [index, item] of conversations.entries()) {
                 requireValue(
                   record(item) &&
-                    ['codex', 'kiro', 'claude'].includes(item.source as string) &&
+                    ['codex', 'kiro', 'claude', 'gemini', 'antigravity'].includes(item.source as string) &&
                     typeof item.project === 'string' &&
                     item.project.length <= 1024 &&
                     typeof item.title === 'string' &&
@@ -1122,5 +1136,17 @@ export function createDraftGenerator({
       model,
     };
   }
-  return { generate, summarize };
+  // `payload` is the request body; resumeSources validates it.
+  const resume = async (payload: Record<string, unknown>) => {
+    const sources = resumeSources(payload);
+    const names = resumeNames(payload.names);
+    const parsed = await requestOutput(
+      resumeInstructions,
+      'resume_summary',
+      resumeSchema,
+      { sources, names: names.map(([record, resume]) => ({ record, resume })) },
+    );
+    return { markdown: renderResume(parsed, sources, names), model };
+  };
+  return { generate, summarize, resume };
 }

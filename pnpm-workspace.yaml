@@ -5,3 +5,27 @@ packages:
 allowBuilds:
   # postinstall checks that the platform binary (@esbuild/<os>-<cpu>) matches this host.
   esbuild: true
+  # Carbon and IBM Plex packages only run IBM Telemetry (ibmtelemetry) on install.
+  '@carbon/colors': false
+  '@carbon/feature-flags': false
+  '@carbon/grid': false
+  '@carbon/icon-helpers': false
+  '@carbon/icons-react': false
+  '@carbon/layout': false
+  '@carbon/motion': false
+  '@carbon/react': false
+  '@carbon/styles': false
+  '@carbon/themes': false
+  '@carbon/type': false
+  '@carbon/utilities': false
+  '@ibm/plex': false
+  '@ibm/plex-mono': false
+  '@ibm/plex-sans': false
+  '@ibm/plex-sans-arabic': false
+  '@ibm/plex-sans-devanagari': false
+  '@ibm/plex-sans-hebrew': false
+  '@ibm/plex-sans-thai': false
+  '@ibm/plex-sans-thai-looped': false
+  '@ibm/plex-serif': false
+  # sass's optional file watcher; only builds from source when no prebuilt binary exists. Not used.
+  '@parcel/watcher': false

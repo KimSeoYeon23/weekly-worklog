@@ -8,6 +8,8 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "types": [],
+    // Carbon's bundled .d.ts files reference prop-types and newer Intl types; our own files stay fully checked.
+    "skipLibCheck": true,
     // See packages/server/tsconfig.json for why the typecheck script deletes this cache first.
     "tsBuildInfoFile": "../node_modules/.cache/tsc/src.tsbuildinfo"
   },

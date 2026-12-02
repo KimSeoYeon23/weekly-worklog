@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { Worklog } from '../useWorklog';
-import { Icon } from './Icon';
+import { Button, IconButton, Link } from '@carbon/react';
+import { ArrowRight, Close, Launch } from '@carbon/icons-react';
 import { PublicationReview } from './PublicationReview';
 
 export function Dialogs({
@@ -49,29 +50,30 @@ export function Dialogs({
         aria-labelledby="settings-title"
       >
         <div className="dialog-heading">
-          <h2 id="settings-title">노션 연결하기</h2>
-          <button
-            className="icon-button"
+          <h2 id="settings-title" tabIndex={-1}>노션 연결하기</h2>
+          <IconButton
+            kind="ghost"
             id="close-settings"
-            type="button"
-            aria-label="닫기"
+            label="닫기"
+            align="left"
             onClick={() => settingsRef.current?.close()}
           >
-            <Icon name="close" />
-          </button>
+            <Close />
+          </IconButton>
         </div>
         <p>
           처음 한 번 연결하면 기존 주간업무 페이지를 그대로 사용할 수 있어요.
         </p>
         <ol className="setup-steps">
           <li>
-            <a
+            <Link
               href="https://www.notion.so/profile/integrations"
               target="_blank"
               rel="noopener noreferrer"
+              renderIcon={Launch}
             >
-              노션 내부 연결 만들기 <Icon name="external" />
-            </a>
+              노션 내부 연결 만들기
+            </Link>
             <span>콘텐츠 읽기·추가 권한을 켜주세요.</span>
           </li>
           <li>
@@ -91,31 +93,31 @@ export function Dialogs({
           같은 주차의 페이지와 날짜 제목이 있어야 해요. 기존 내용 아래에 업무
           기록을 추가하며, 같은 내용을 다시 보내면 건너뜁니다.
         </p>
-        <button
-          className="button button-primary"
+        <Button
+          kind="primary"
           id="check-notion-button"
-          type="button"
+          renderIcon={ArrowRight}
           disabled={Boolean(worklog.state.busy)}
           onClick={() => void worklog.checkNotion()}
         >
-          연결 확인 <Icon name="arrow" />
-        </button>
+          연결 확인
+        </Button>
         <p id="connection-message" className="connection-message" role="status">
           {worklog.state.connectionMessage}
         </p>
       </dialog>
       <dialog id="help-dialog" ref={helpRef} aria-labelledby="help-title">
         <div className="dialog-heading">
-          <h2 id="help-title">업무일지 작성 순서</h2>
-          <button
-            className="icon-button"
+          <h2 id="help-title" tabIndex={-1}>업무일지 작성 순서</h2>
+          <IconButton
+            kind="ghost"
             id="close-help"
-            type="button"
-            aria-label="닫기"
+            label="닫기"
+            align="left"
             onClick={() => helpRef.current?.close()}
           >
-            <Icon name="close" />
-          </button>
+            <Close />
+          </IconButton>
         </div>
         <ol className="setup-steps">
           <li>

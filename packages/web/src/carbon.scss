@@ -1,0 +1,58 @@
+@use '@carbon/react/scss/config' with ($css--font-face: false, $css--reset: false, $css--body: false, $css--default-type: false);
+@use '@carbon/react/scss/theme';
+@use '@carbon/react/scss/layer';
+@use '@carbon/react/scss/layout';
+@use '@carbon/react/scss/components/button';
+@use '@carbon/react/scss/components/checkbox';
+@use '@carbon/react/scss/components/form';
+@use '@carbon/react/scss/components/link';
+@use '@carbon/react/scss/components/search';
+@use '@carbon/react/scss/components/select';
+@use '@carbon/react/scss/components/tabs';
+@use '@carbon/react/scss/components/tag';
+@use '@carbon/react/scss/components/text-area';
+@use '@carbon/react/scss/components/text-input';
+@use '@carbon/react/scss/components/tooltip';
+@use '@carbon/react/scss/components/ui-shell';
+:root { @include theme.theme(); }
+/* App palette on top of Carbon's white theme: neutral cool grays with one blue accent.
+   ponytail: plain custom properties after theme(); components read var(--cds-*), so this
+   recolors them without re-configuring each Sass token module. */
+:root {
+  --cds-background: #ffffff;
+  --cds-layer-01: #f9fafb;
+  --cds-layer-02: #f2f4f6;
+  --cds-layer-hover-01: #f2f4f6;
+  --cds-layer-hover-02: #eaecef;
+  --cds-layer-accent-01: #f2f4f6;
+  --cds-field-01: #f2f4f6;
+  --cds-field-02: #f2f4f6;
+  --cds-field-hover-01: #eaecef;
+  --cds-field-hover-02: #eaecef;
+  --cds-border-subtle-00: #eaecef;
+  --cds-border-subtle-01: #eaecef;
+  --cds-border-subtle-02: #eaecef;
+  --cds-border-strong-01: #d1d6db;
+  --cds-border-disabled: #eaecef;
+  --cds-text-primary: #191f28;
+  --cds-text-secondary: #4e5968;
+  --cds-text-helper: #8b95a1;
+  --cds-text-placeholder: #b0b8c1;
+  --cds-text-disabled: #b0b8c1;
+  --cds-icon-primary: #191f28;
+  --cds-icon-secondary: #8b95a1;
+  --cds-interactive: #3182f6;
+  --cds-border-interactive: #3182f6;
+  --cds-focus: #3182f6;
+  --cds-link-primary: #3182f6;
+  --cds-link-primary-hover: #1b64da;
+  --cds-button-primary: #3182f6;
+  --cds-button-primary-hover: #1b64da;
+  --cds-button-primary-active: #1957c2;
+  --cds-button-tertiary: #3182f6;
+  --cds-button-tertiary-hover: #1b64da;
+  --cds-button-tertiary-active: #1957c2;
+  --cds-tag-background-green: #e8f7ee;
+  --cds-tag-color-green: #0b8a4a;
+  --cds-tag-background-gray: #f2f4f6;
+}

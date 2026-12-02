@@ -40,6 +40,8 @@ const assets: Record<string, [file: string, contentType: string]> = {
   '/app.css': ['dist/app.css', 'text/css'],
   '/app.js': ['dist/app.js', 'text/javascript'],
   '/favicon.svg': ['public/favicon.svg', 'image/svg+xml'],
+  // Pretendard (Hangul and Latin, every weight in one variable file), served from the installed package.
+  '/fonts/PretendardVariable.woff2': ['node_modules/pretendard/dist/web/variable/woff2/PretendardVariable.woff2', 'font/woff2'],
 };
 
 export function createApp({
@@ -72,7 +74,7 @@ export function createApp({
   return createServer(async (req, res) => {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -224,7 +226,11 @@ export function createApp({
       );
       const [file, contentType] = assets[url.pathname];
       const content = await readFile(resolve(webDirectory, file));
-      res.writeHead(200, { 'Content-Type': `${contentType}; charset=utf-8` });
+      res.writeHead(200, {
+        'Content-Type': contentType.startsWith('font/')
+          ? contentType
+          : `${contentType}; charset=utf-8`,
+      });
       res.end(content);
     } catch (error) {
       const failure = error as Partial<StatusError>;

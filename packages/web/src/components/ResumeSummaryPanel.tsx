@@ -1,6 +1,7 @@
 import type { Worklog } from '../useWorklog';
 import { MarkdownPreview } from './DraftPanel';
-import { Icon } from './Icon';
+import { Button, Link, Select, SelectItem, TextArea } from '@carbon/react';
+import { ArrowRight, Copy, Launch } from '@carbon/icons-react';
 
 // The resume layout: project headings, a `period` line, **item titles** and paragraphs.
 function ResumeMarkdown({ markdown }: { markdown: string }) {
@@ -45,35 +46,33 @@ export function ResumeSummaryPanel({ worklog }: { worklog: Worklog }) {
           노션에 새 페이지로 만들기는 서버에 설정한 이력서 상위 페이지 아래에 새 하위 페이지를 만들고, 기존 페이지는 수정하지 않아요.
         </p>
         <div className="summary-actions">
-          <label>
-            <span className="sr-only">이력서용 요약 기간</span>
-            <select
-              id="resume-months"
-              value={state.resumeMonths}
-              disabled={busy}
-              onChange={(event) =>
-                patch({ resumeMonths: Number(event.target.value), resumePreview: null })
-              }
-            >
-              <option value={1}>최근 1개월</option>
-              <option value={3}>최근 3개월</option>
-              <option value={6}>최근 6개월</option>
-            </select>
-          </label>
-          <button
-            type="button"
+          <Select
+            id="resume-months"
+            labelText="이력서용 요약 기간"
+            hideLabel
+            value={state.resumeMonths}
+            disabled={busy}
+            onChange={(event) =>
+              patch({ resumeMonths: Number(event.target.value), resumePreview: null })
+            }
+          >
+            <SelectItem value={1} text="최근 1개월" />
+            <SelectItem value={3} text="최근 3개월" />
+            <SelectItem value={6} text="최근 6개월" />
+          </Select>
+          <Button
+            kind="ghost"
             id="resume-preview-button"
-            className="button button-outline"
             disabled={busy || !state.configured}
             aria-describedby="resume-help resume-status"
             onClick={() => void previewResume()}
           >
             {state.busy === 'previewResume' ? '노션 기록 확인 중…' : '노션 기록 확인'}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            kind="primary"
             id="resume-button"
-            className="button button-primary"
+            renderIcon={ArrowRight}
             disabled={busy || !preview || !state.configured || !state.aiConfigured}
             aria-describedby="resume-help resume-status"
             onClick={() => void makeResume()}
@@ -83,44 +82,37 @@ export function ResumeSummaryPanel({ worklog }: { worklog: Worklog }) {
               : resume
                 ? '이력서용 요약 다시 만들기'
                 : '이력서용 요약 만들기'}
-            <Icon name="arrow" />
-          </button>
-          <button
-            type="button"
-            className="copy-button"
+          </Button>
+          <Button
+            kind="ghost"
+            renderIcon={Copy}
             disabled={busy || !resume?.markdown.trim()}
             onClick={() => void copyResume()}
           >
-            <Icon name="copy" />
             이력서용 요약 복사
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            kind="ghost"
             id="resume-notion-button"
-            className="copy-button"
+            renderIcon={Launch}
             disabled={busy || !resume || !/^\*\*/m.test(resume.markdown) || !state.configured}
             onClick={() => void createResumePage()}
           >
-            <Icon name="external" />
             {state.busy === 'resumeNotion' ? '노션 페이지 만드는 중…' : '노션에 새 페이지로 만들기'}
-          </button>
+          </Button>
         </div>
       </div>
-      <label className="resume-names">
-        <span>프로젝트 이름 매핑</span>
-        <textarea
-          id="resume-names"
-          rows={3}
-          value={state.resumeNames}
-          disabled={busy}
-          aria-describedby="resume-names-help"
-          placeholder={'예: api-server = 주문 관리 시스템 - 주문·정산 백오피스'}
-          onChange={(event) => updateResumeNames(event.target.value)}
-        />
-        <small id="resume-names-help">
-          기록에 나온 이름을 이력서에 쓸 이름으로 바꿔요. '기록 이름 = 이력서 이름'을 한 줄에 하나씩 적고, 이 브라우저에만 저장됩니다.
-        </small>
-      </label>
+      <TextArea
+        id="resume-names"
+        className="resume-names"
+        labelText="프로젝트 이름 매핑"
+        helperText="기록에 나온 이름을 이력서에 쓸 이름으로 바꿔요. '기록 이름 = 이력서 이름'을 한 줄에 하나씩 적고, 이 브라우저에만 저장됩니다."
+        rows={3}
+        value={state.resumeNames}
+        disabled={busy}
+        placeholder={'예: api-server = 주문 관리 시스템 - 주문·정산 백오피스'}
+        onChange={(event) => updateResumeNames(event.target.value)}
+      />
       <p id="resume-status" className="summary-status" role="status">
         {state.busy === 'previewResume'
           ? '노션 주차 페이지를 읽고 있어요. 기록이 많으면 몇 분 걸릴 수 있어요.'
@@ -134,9 +126,9 @@ export function ResumeSummaryPanel({ worklog }: { worklog: Worklog }) {
         {state.resumePage && (
           <>
             {' '}
-            <a id="resume-notion-link" href={state.resumePage.url} target="_blank" rel="noopener noreferrer">
-              {state.resumePage.title} 노션에서 보기 <Icon name="external" />
-            </a>
+            <Link id="resume-notion-link" href={state.resumePage.url} target="_blank" rel="noopener noreferrer" renderIcon={Launch}>
+              {state.resumePage.title} 노션에서 보기
+            </Link>
           </>
         )}
         {!state.configured &&

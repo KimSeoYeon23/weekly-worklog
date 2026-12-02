@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { Worklog } from '../useWorklog';
 import type { ConversationProvider } from '../types';
-import { Icon } from './Icon';
+import { Button, Checkbox, Search } from '@carbon/react';
+import { Chat } from '@carbon/icons-react';
 import { MAX_CONVERSATIONS, mergeConversationSelection } from '@weekly-worklog/shared';
 
 const provider = (source: ConversationProvider) =>
@@ -49,10 +50,10 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
     <div className="source-section conversation-section">
       <div className="section-label">
         <h3>
-          <Icon name="note" />
+          <Chat />
           AI 대화
         </h3>
-        <span className="subtle">Codex · Kiro CLI · Claude Code · Gemini CLI</span>
+        <span className="subtle conversation-tools">Codex · Kiro CLI · Claude Code · Gemini CLI</span>
       </div>
       <p className="field-help conversation-help">
         {state.selected.length
@@ -60,30 +61,31 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           : '작업 폴더 안에서 진행한 대화를 찾아요.'}{' '}
         목록 조회와 미리보기는 로컬에서만 처리합니다.
       </p>
-      <button
-        type="button"
+      <Button
+        kind="ghost"
         id="load-conversations-button"
-        className="button button-outline"
         disabled={busy || !state.serverReady}
         onClick={() => void loadConversations()}
       >
         {state.busy === 'conversations' ? '대화 불러오는 중…' : '대화 불러오기'}
-      </button>
+      </Button>
       {state.conversations.length > 0 && (
         <>
-          <label className="conversation-search">
-            <span className="sr-only">AI 대화 검색</span>
-            <input
-              type="search"
-              maxLength={200}
-              placeholder="도구·프로젝트·대화 검색"
-              value={state.conversationQuery}
-              disabled={busy}
-              onChange={(event) =>
-                patch({ conversationQuery: event.target.value })
-              }
-            />
-          </label>
+          <Search
+            id="conversation-search"
+            className="conversation-search"
+            size="md"
+            labelText="AI 대화 검색"
+            closeButtonLabelText="검색어 지우기"
+            // ponytail: SearchProps omits maxLength, but Carbon spreads the rest onto the <input>.
+            {...{ maxLength: 200 }}
+            placeholder="도구·프로젝트·대화 검색"
+            value={state.conversationQuery}
+            disabled={busy}
+            onChange={(event) =>
+              patch({ conversationQuery: event.target.value })
+            }
+          />
           <div
             className="conversation-list"
             role="group"
@@ -91,22 +93,21 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           >
             {visible.length ? (
               visible.map((item) => (
-                <label className="conversation-row" key={item.id}>
-                  <input
-                    type="checkbox"
-                    disabled={busy}
-                    checked={state.conversationIds.includes(item.id)}
-                    aria-label={`${provider(item.source)} · ${projectLabel(item.project)} · ${item.title}`}
-                    onChange={(event) =>
-                      selectConversations(
-                        event.target.checked
-                          ? [...state.conversationIds, item.id]
-                          : state.conversationIds.filter(
-                              (id) => id !== item.id,
-                            ),
-                      )
-                    }
-                  />
+                <Checkbox
+                  className="conversation-row"
+                  key={item.id}
+                  id={`conversation-${item.id}`}
+                  disabled={busy}
+                  checked={state.conversationIds.includes(item.id)}
+                  aria-label={`${provider(item.source)} · ${projectLabel(item.project)} · ${item.title}`}
+                  onChange={(_, { checked }) =>
+                    selectConversations(
+                      checked
+                        ? [...state.conversationIds, item.id]
+                        : state.conversationIds.filter((id) => id !== item.id),
+                    )
+                  }
+                  labelText={
                   <span>
                     <span className="conversation-meta">
                       {provider(item.source)} · {projectLabel(item.project)}
@@ -122,7 +123,8 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
                       {item.truncated ? ' · 일부 내용 제외' : ''}
                     </small>
                   </span>
-                </label>
+                  }
+                />
               ))
             ) : (
               <p className="field-help">검색 결과가 없어요.</p>
@@ -131,38 +133,37 @@ export function ConversationSection({ worklog }: { worklog: Worklog }) {
           <div className="conversation-selection">
             <span>{state.conversationIds.length} / {MAX_CONVERSATIONS}개 선택</span>
             <span className="conversation-selection-actions">
-              <button
-                type="button"
-                className="text-button"
+              <Button
+                kind="ghost"
+                size="sm"
                 disabled={busy || allVisibleSelected || atLimit}
                 onClick={selectAllVisible}
               >
                 {query ? '검색 결과 전체 선택' : '전체 선택'}
-              </button>
-              <button
-                type="button"
-                className="text-button"
+              </Button>
+              <Button
+                kind="ghost"
+                size="sm"
                 disabled={busy || !state.conversationIds.length}
                 onClick={() => selectConversations([])}
               >
                 대화 선택 해제
-              </button>
+              </Button>
             </span>
           </div>
           <p className="field-help" role="status" id="conversation-selection-note">
             {selectionNote}
           </p>
-          <button
-            type="button"
+          <Button
+            kind="ghost"
             id="preview-conversations-button"
-            className="button button-outline"
             disabled={busy || !state.conversationIds.length}
             onClick={() => void previewConversations()}
           >
             {state.busy === 'previewConversations'
               ? '미리보기 준비 중…'
               : '선택한 대화 미리보기'}
-          </button>
+          </Button>
         </>
       )}
       <p className="conversation-status" role="status" id="conversation-status">

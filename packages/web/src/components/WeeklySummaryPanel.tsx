@@ -1,7 +1,8 @@
 import type { Worklog } from '../useWorklog';
 import { summaryIsStale } from '../data';
 import { MarkdownPreview } from './DraftPanel';
-import { Icon } from './Icon';
+import { Button, TextArea } from '@carbon/react';
+import { ArrowRight, Copy } from '@carbon/icons-react';
 
 export function WeeklySummaryPanel({ worklog }: { worklog: Worklog }) {
   const { state, summarize, updateSummary, copySummary } = worklog;
@@ -27,10 +28,10 @@ export function WeeklySummaryPanel({ worklog }: { worklog: Worklog }) {
           지난 업무는 상단 기간 선택 영역에서 노션 기록을 불러와주세요.
         </p>
         <div className="summary-actions">
-          <button
-            type="button"
+          <Button
+            kind="primary"
             id="summarize-button"
-            className="button button-primary"
+            renderIcon={ArrowRight}
             disabled={busy || !hasEntries || !state.aiConfigured}
             aria-describedby="summary-help summary-status"
             onClick={() => void summarize()}
@@ -40,17 +41,15 @@ export function WeeklySummaryPanel({ worklog }: { worklog: Worklog }) {
               : summary
                 ? '주간 요약 다시 만들기'
                 : '주간 요약 만들기'}
-            <Icon name="arrow" />
-          </button>
-          <button
-            type="button"
-            className="copy-button"
+          </Button>
+          <Button
+            kind="ghost"
+            renderIcon={Copy}
             disabled={busy || !summary?.markdown.trim()}
             onClick={() => void copySummary()}
           >
-            <Icon name="copy" />
             주간 요약 복사
-          </button>
+          </Button>
         </div>
       </div>
       <p id="notion-import-help" className="summary-status">
@@ -89,9 +88,11 @@ export function WeeklySummaryPanel({ worklog }: { worklog: Worklog }) {
           </div>
           <details className="summary-editor">
             <summary>주간 요약 Markdown 편집</summary>
-            <textarea
+            <TextArea
+              id="summary-markdown"
               className="markdown-editor"
-              aria-label="주간 요약 Markdown"
+              labelText="주간 요약 Markdown"
+              hideLabel
               maxLength={12000}
               rows={14}
               disabled={busy}

@@ -1,6 +1,14 @@
 import type { Worklog } from '../useWorklog';
 import { validateRange } from '@weekly-worklog/shared';
-import { Icon } from './Icon';
+import {
+  Button,
+  Checkbox,
+  Search,
+  Select,
+  SelectItem,
+  TextArea,
+} from '@carbon/react';
+import { ArrowRight, Branch, Notebook } from '@carbon/icons-react';
 import type { CollectionDiagnostic } from '../types';
 import { ConversationSection } from './ConversationSection';
 
@@ -69,10 +77,11 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
   }
 
   const aiButton = (
-    <button
-      className={`button ${state.aiConfigured ? 'button-primary' : 'button-outline'} ai-generate-button`}
+    <Button
+      kind={state.aiConfigured ? 'primary' : 'ghost'}
+      className={`${state.aiConfigured ? 'button-primary' : 'button-outline'} ai-generate-button`}
       id="ai-generate-button"
-      type="button"
+      renderIcon={ArrowRight}
       disabled={
         busy || !hasAiSource || !state.aiConfigured || needsConversationPreview
       }
@@ -86,13 +95,10 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
       }
       onClick={() => void generateAI()}
     >
-      <span>
-        {state.busy === 'generate'
-          ? 'AI 초안 생성 중…'
-          : 'AI로 상세 업무일지 만들기'}
-      </span>
-      <Icon name="arrow" />
-    </button>
+      {state.busy === 'generate'
+        ? 'AI 초안 생성 중…'
+        : 'AI로 상세 업무일지 만들기'}
+    </Button>
   );
 
   return (
@@ -107,26 +113,23 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
       <div className="source-section">
         <div className="section-label">
           <h3>
-            <Icon name="git" />
+            <Branch />
             Git 저장소
           </h3>
           <span id="root-label" className="subtle">
             {state.rootLabel}
           </span>
         </div>
-        <label className="search-field">
-          <Icon name="search" />
-          <span className="sr-only">저장소 검색</span>
-          <input
-            id="repository-search"
-            type="search"
-            placeholder="저장소 검색"
-            autoComplete="off"
-            value={state.query}
-            disabled={busy}
-            onChange={(event) => patch({ query: event.target.value })}
-          />
-        </label>
+        <Search
+          id="repository-search"
+          size="md"
+          labelText="저장소 검색"
+          placeholder="저장소 검색"
+          closeButtonLabelText="검색어 지우기"
+          value={state.query}
+          disabled={busy}
+          onChange={(event) => patch({ query: event.target.value })}
+        />
         <div className="repository-toolbar">
           <span id="repository-total">
             {state.serverReady
@@ -135,15 +138,15 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
                 ? '저장소를 불러오지 못했어요'
                 : '저장소를 불러오는 중이에요'}
           </span>
-          <button
-            className="text-button"
+          <Button
+            kind="ghost"
+            size="sm"
             id="select-visible"
-            type="button"
             disabled={busy || !state.repositories.length}
             onClick={selectVisible}
           >
             {all ? '선택 해제' : '모두 선택'}
-          </button>
+          </Button>
         </div>
         <div
           className="repository-list"
@@ -165,22 +168,23 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
             </p>
           ) : (
             visible.map((repo) => (
-              <label className="repository-row" key={repo.id}>
-                <input
-                  type="checkbox"
-                  value={repo.id}
-                  checked={state.selected.includes(repo.id)}
-                  disabled={busy}
-                  onChange={(event) =>
-                    selectRepositories(
-                      event.target.checked
-                        ? [...state.selected, repo.id]
-                        : state.selected.filter((id) => id !== repo.id),
-                    )
-                  }
-                />
-                <span title={repo.name}>{repo.name}</span>
-              </label>
+              <Checkbox
+                className="repository-row"
+                key={repo.id}
+                id={`repository-${repo.id}`}
+                value={repo.id}
+                labelText={repo.name}
+                title={repo.name}
+                checked={state.selected.includes(repo.id)}
+                disabled={busy}
+                onChange={(_, { checked }) =>
+                  selectRepositories(
+                    checked
+                      ? [...state.selected, repo.id]
+                      : state.selected.filter((id) => id !== repo.id),
+                  )
+                }
+              />
             ))
           )}
         </div>
@@ -191,18 +195,16 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
             {state.repositoryWarnings.join('\n')}
           </p>
         )}
-        <button
-          className="button button-outline collect-button"
+        <Button
+          kind="ghost"
+          className="collect-button"
           id="collect-button"
-          type="button"
+          renderIcon={Branch}
           disabled={busy || !state.selected.length}
           onClick={() => void collect()}
         >
-          <Icon name="git" />
-          <span>
-            {state.busy === 'collect' ? '커밋 불러오는 중…' : '커밋 불러오기'}
-          </span>
-        </button>
+          {state.busy === 'collect' ? '커밋 불러오는 중…' : '커밋 불러오기'}
+        </Button>
         <p className="field-help">
           각 저장소의 Git 작성자 설정으로 내 커밋을 모아요.
         </p>
@@ -270,30 +272,31 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
       <div className="source-section notes-section">
         <div className="section-label">
           <h3>
-            <Icon name="note" />
+            <Notebook />
             작업 메모
           </h3>
-          <label>
-            <span className="sr-only">메모 날짜</span>
-            <select
-              id="note-date"
-              value={state.noteDate}
-              disabled={inputLocked}
-              onChange={(event) => patch({ noteDate: event.target.value })}
-            >
-              {validateRange(state.start, state.end).map((date) => (
-                <option value={date} key={date}>
-                  {date.slice(5).replace('-', '.')} ({dayLabel(date)})
-                </option>
-              ))}
-            </select>
-          </label>
+          <Select
+            id="note-date"
+            size="sm"
+            labelText="메모 날짜"
+            hideLabel
+            value={state.noteDate}
+            disabled={inputLocked}
+            onChange={(event) => patch({ noteDate: event.target.value })}
+          >
+            {validateRange(state.start, state.end).map((date) => (
+              <SelectItem
+                value={date}
+                key={date}
+                text={`${date.slice(5).replace('-', '.')} (${dayLabel(date)})`}
+              />
+            ))}
+          </Select>
         </div>
-        <label htmlFor="work-note" className="sr-only">
-          해당 날짜의 작업 메모
-        </label>
-        <textarea
+        <TextArea
           id="work-note"
+          labelText="해당 날짜의 작업 메모"
+          hideLabel
           rows={7}
           maxLength={12000}
           placeholder={
@@ -315,22 +318,19 @@ export function SourcePanel({ worklog }: { worklog: Worklog }) {
       <ConversationSection worklog={worklog} />
       <div className="generate-area">
         {state.aiConfigured && aiButton}
-        <button
-          className={`button ${state.aiConfigured ? 'button-outline' : 'button-primary'}`}
+        <Button
+          kind={state.aiConfigured ? 'secondary' : 'primary'}
           id="generate-button"
-          type="button"
+          renderIcon={ArrowRight}
           disabled={busy || !hasSource}
           onClick={generate}
         >
-          <span>
-            {state.aiConfigured
-              ? '커밋 원문 모으기'
-              : state.entries.length
-                ? '초안 다시 만들기'
-                : '업무일지 초안 만들기'}
-          </span>
-          <Icon name="arrow" />
-        </button>
+          {state.aiConfigured
+            ? '커밋 원문 모으기'
+            : state.entries.length
+              ? '초안 다시 만들기'
+              : '업무일지 초안 만들기'}
+        </Button>
         <p>원문 초안은 AI 호출 없이 커밋 제목과 메모를 그대로 모아요.</p>
         {!state.aiConfigured && aiButton}
         <p className="ai-generation-help" id="ai-status">

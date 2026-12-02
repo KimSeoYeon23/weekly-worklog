@@ -9,8 +9,10 @@
   },
   "scripts": {
     "start": "pnpm build && node --env-file=.env packages/server/src/main.ts",
+    "bridge": "WORKLOG_BRIDGE_ORIGIN=https://worklog.yeonarchive.com pnpm start",
     "dev": "node --watch --env-file=.env scripts/dev.ts",
     "build": "pnpm typecheck && pnpm --filter @weekly-worklog/web build",
+    "build:pages": "pnpm build && node packages/web/scripts/build-pages.ts",
     "typecheck": "node -e \"fs.rmSync('node_modules/.cache/tsc', { recursive: true, force: true })\" && tsc -p scripts/tsconfig.json && pnpm -r typecheck",
     "test": "pnpm build && pnpm -r test",
     "test:ui": "pnpm build && pnpm --filter @weekly-worklog/web test:ui",

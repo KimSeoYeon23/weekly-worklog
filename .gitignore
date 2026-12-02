@@ -5,6 +5,7 @@ node_modules/
 .DS_Store
 artifacts/
 dist/
+packages/web/pages-dist/
 test-results/
 playwright-report/
 .claude/

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,9 +27,46 @@ interface AppOptions {
   openaiFetch?: typeof fetch;
   notionFetch?: typeof fetch;
   conversationOptions?: Omit<ConversationOptions, 'root'>;
+  bridgeOrigins?: string[];
+  bridgeToken?: string;
 }
 // Any value JSON.parse can return.
 type JsonValue = Record<string, unknown> | unknown[] | string | number | boolean | null;
+
+const normalizeBridgeOrigin = (origin: string): string => {
+  const trimmed = origin.trim();
+  requireValue(
+    Boolean(trimmed) && trimmed !== '*',
+    '허용 브리지 출처 형식을 확인해주세요.',
+  );
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    requireValue(false, '허용 브리지 출처 형식을 확인해주세요.');
+  }
+  requireValue(
+    ['http:', 'https:'].includes(parsed.protocol) &&
+      parsed.origin === trimmed &&
+      !parsed.username &&
+      !parsed.password,
+    '허용 브리지 출처는 경로 없는 http/https origin이어야 해요.',
+  );
+  return parsed.origin;
+};
+
+const parseBridgeOrigins = (raw?: string): string[] =>
+  (raw ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+const readHeader = (req: IncomingMessage, name: string): string | undefined => {
+  const raw = req.headers[name];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+};
 
 // Repository root (this file is packages/server/src/main.ts): WORKLOG_ROOT resolves from here.
 const directory = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -55,9 +93,50 @@ export function createApp({
   openaiFetch,
   notionFetch,
   conversationOptions,
+  bridgeOrigins = [],
+  bridgeToken,
 }: AppOptions = {}) {
   const session = randomBytes(32).toString('hex');
+  const allowedBridgeOrigins = bridgeOrigins.map(normalizeBridgeOrigin);
+  const effectiveBridgeToken = allowedBridgeOrigins.length
+    ? (bridgeToken?.trim() || randomBytes(32).toString('hex'))
+    : '';
   const notion = createNotion({ token, parentId, resumeParentId, fetchImpl: notionFetch });
+  const notionClients = new Map<string, ReturnType<typeof createNotion>>();
+  const resolveNotion = (req: IncomingMessage) => {
+    const overrideToken = readHeader(req, 'x-worklog-notion-token');
+    const overrideParentId = readHeader(req, 'x-worklog-notion-parent-id');
+    const overrideResumeParentId = readHeader(req, 'x-worklog-notion-resume-parent-id');
+    if (!overrideToken && !overrideParentId && !overrideResumeParentId) {
+      return notion;
+    }
+    const effectiveToken = overrideToken ?? token;
+    const effectiveParentId = overrideParentId ?? parentId;
+    const effectiveResumeParentId = overrideResumeParentId ?? resumeParentId;
+    const cacheKey = createHash('sha256')
+      .update(
+        JSON.stringify([
+          effectiveToken ?? '',
+          effectiveParentId ?? '',
+          effectiveResumeParentId ?? '',
+        ]),
+      )
+      .digest('hex');
+    const cached = notionClients.get(cacheKey);
+    if (cached) return cached;
+    if (notionClients.size >= 4) {
+      const oldest = notionClients.keys().next().value;
+      if (oldest) notionClients.delete(oldest);
+    }
+    const client = createNotion({
+      token: effectiveToken,
+      parentId: effectiveParentId,
+      resumeParentId: effectiveResumeParentId,
+      fetchImpl: notionFetch,
+    });
+    notionClients.set(cacheKey, client);
+    return client;
+  };
   const conversations = createConversationStore({
     ...conversationOptions,
     root,
@@ -71,6 +150,22 @@ export function createApp({
       readCommitContexts(root, commits, start, end),
     loadConversationSources: (id, range) => conversations.getSources(id, range),
   });
+  const resolveDraftGenerator = (req: IncomingMessage) => {
+    const overrideKey = readHeader(req, 'x-worklog-openai-key');
+    const overrideModel = readHeader(req, 'x-worklog-openai-model');
+    if (!overrideKey && !overrideModel) {
+      return draftGenerator;
+    }
+    return createDraftGenerator({
+      apiKey: overrideKey ?? openaiApiKey,
+      model: overrideModel ?? openaiModel,
+      contextWindow: openaiContextWindow,
+      fetchImpl: openaiFetch,
+      loadCommitContexts: (commits, start, end) =>
+        readCommitContexts(root, commits, start, end),
+      loadConversationSources: (id, range) => conversations.getSources(id, range),
+    });
+  };
   return createServer(async (req, res) => {
     res.setHeader(
       'Content-Security-Policy',
@@ -95,13 +190,35 @@ export function createApp({
         403,
       );
       const origin = `http://${req.headers.host}`;
+      const reqOrigin = readHeader(req, 'origin');
+      const isBridgeRequest = Boolean(
+        reqOrigin && allowedBridgeOrigins.includes(reqOrigin),
+      );
+      if (isBridgeRequest) {
+        res.setHeader('Access-Control-Allow-Origin', reqOrigin as string);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Private-Network', 'true');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        if (req.method === 'OPTIONS') {
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+          res.setHeader(
+            'Access-Control-Allow-Headers',
+            'Content-Type, X-Worklog-Bridge-Token, X-Worklog-OpenAI-Key, X-Worklog-OpenAI-Model, X-Worklog-Notion-Token, X-Worklog-Notion-Parent-Id, X-Worklog-Notion-Resume-Parent-Id',
+          );
+          res.setHeader('Access-Control-Max-Age', '600');
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+      }
       requireValue(
-        !req.headers.origin || req.headers.origin === origin,
+        !reqOrigin || reqOrigin === origin || isBridgeRequest,
         '다른 사이트에서는 접근할 수 없어요.',
         403,
       );
       requireValue(
-        !['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'] as string),
+        isBridgeRequest ||
+          !['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'] as string),
         '같은 출처에서만 접근할 수 있어요.',
         403,
       );
@@ -112,47 +229,64 @@ export function createApp({
         '지원하지 않는 요청이에요.',
         405,
       );
-      if (url.pathname === '/api/bootstrap' && req.method === 'GET') {
-        const inventory = await listRepositories(root);
-        res.setHeader(
-          'Set-Cookie',
-          `worklog_session=${session}; HttpOnly; SameSite=Strict; Path=/`,
-        );
-        return json(200, {
-          repositories: inventory.repositories,
-          repositoryWarnings: inventory.warnings,
-          rootLabel: basename(resolve(root)),
-          notionConfigured: notion.configured,
-          aiConfigured:
-            typeof openaiApiKey === 'string' && Boolean(openaiApiKey.trim()),
-        });
-      }
       if (url.pathname.startsWith('/api/')) {
-        const cookie =
-          (req.headers.cookie ?? '')
-            .split(';')
-            .map((c) => c.trim())
-            .find((c) => c.startsWith('worklog_session='))
-            ?.slice('worklog_session='.length) ?? '';
-        requireValue(
-          /^[a-f0-9]{64}$/.test(cookie) &&
-            timingSafeEqual(Buffer.from(cookie), Buffer.from(session)),
-          '앱을 새로고침한 뒤 다시 시도해주세요.',
-          401,
-        );
+        if (isBridgeRequest) {
+          const tokenHeader = readHeader(req, 'x-worklog-bridge-token') ?? '';
+          const providedBuf = Buffer.from(tokenHeader, 'utf8');
+          const expectedBuf = Buffer.from(effectiveBridgeToken, 'utf8');
+          requireValue(
+            Boolean(effectiveBridgeToken) &&
+              providedBuf.length === expectedBuf.length &&
+              timingSafeEqual(providedBuf, expectedBuf),
+            '로컬 브리지 연결 토큰을 확인해주세요.',
+            401,
+          );
+        } else if (url.pathname !== '/api/bootstrap' || req.method !== 'GET') {
+          const cookie =
+            (req.headers.cookie ?? '')
+              .split(';')
+              .map((c) => c.trim())
+              .find((c) => c.startsWith('worklog_session='))
+              ?.slice('worklog_session='.length) ?? '';
+          requireValue(
+            /^[a-f0-9]{64}$/.test(cookie) &&
+              timingSafeEqual(Buffer.from(cookie), Buffer.from(session)),
+            '앱을 새로고침한 뒤 다시 시도해주세요.',
+            401,
+          );
+        }
+        if (url.pathname === '/api/bootstrap' && req.method === 'GET') {
+          const inventory = await listRepositories(root);
+          const activeNotion = resolveNotion(req);
+          const overrideKey = readHeader(req, 'x-worklog-openai-key');
+          if (!isBridgeRequest) {
+            res.setHeader(
+              'Set-Cookie',
+              `worklog_session=${session}; HttpOnly; SameSite=Strict; Path=/`,
+            );
+          }
+          return json(200, {
+            repositories: inventory.repositories,
+            repositoryWarnings: inventory.warnings,
+            rootLabel: basename(resolve(root)),
+            notionConfigured: activeNotion.configured,
+            aiConfigured: Boolean((overrideKey ?? openaiApiKey)?.trim()),
+          });
+        }
         if (['/api/notion', '/api/notion/entries'].includes(url.pathname) && req.method === 'GET') {
           const range = {
             start: url.searchParams.get('start'),
             end: url.searchParams.get('end'),
           };
           validateRange(range.start, range.end);
+          const activeNotion = resolveNotion(req);
           return json(200, url.pathname === '/api/notion/entries'
-            ? await notion.readWeek(range)
-            : { page: await notion.findWeek(range) });
+            ? await activeNotion.readWeek(range)
+            : { page: await activeNotion.findWeek(range) });
         }
         if (req.method === 'POST') {
           requireValue(
-            req.headers.origin === origin,
+            isBridgeRequest || req.headers.origin === origin,
             '요청 출처를 확인할 수 없어요.',
             403,
           );
@@ -199,19 +333,21 @@ export function createApp({
               ),
             );
           if (url.pathname === '/api/publish/preview')
-            return json(200, await notion.previewPublication(body));
+            return json(200, await resolveNotion(req).previewPublication(body));
           if (url.pathname === '/api/publish')
-            return json(200, await notion.confirmPublication(body));
+            return json(200, await resolveNotion(req).confirmPublication(body));
           if (url.pathname === '/api/generate')
-            return json(200, await draftGenerator.generate(body));
+            return json(200, await resolveDraftGenerator(req).generate(body));
           if (url.pathname === '/api/summarize')
-            return json(200, await draftGenerator.summarize(body));
+            return json(200, await resolveDraftGenerator(req).summarize(body));
           if (url.pathname === '/api/resume/preview')
-            return json(200, await notion.previewResume(body));
-          if (url.pathname === '/api/resume')
-            return json(200, await draftGenerator.resume({ ...notion.resumeInput(body.previewId), names: body.names }));
+            return json(200, await resolveNotion(req).previewResume(body));
+          if (url.pathname === '/api/resume') {
+            const activeNotion = resolveNotion(req);
+            return json(200, await resolveDraftGenerator(req).resume({ ...activeNotion.resumeInput(body.previewId), names: body.names }));
+          }
           if (url.pathname === '/api/resume/notion')
-            return json(200, await notion.createResumePage(body));
+            return json(200, await resolveNotion(req).createResumePage(body));
           if (url.pathname === '/api/conversations')
             return json(200, await conversations.list(body));
           if (url.pathname === '/api/conversations/preview')
@@ -252,6 +388,10 @@ export function startServer() {
     'PORT는 1024~65535 사이로 지정해주세요.',
   );
   const root = resolve(directory, process.env.WORKLOG_ROOT ?? '..');
+  const bridgeOrigins = parseBridgeOrigins(process.env.WORKLOG_BRIDGE_ORIGIN);
+  const bridgeToken = bridgeOrigins.length
+    ? (process.env.WORKLOG_BRIDGE_TOKEN?.trim() || randomBytes(32).toString('hex'))
+    : undefined;
   const server = createApp({
     root,
     token: process.env.NOTION_TOKEN,
@@ -260,14 +400,20 @@ export function startServer() {
     openaiApiKey: process.env.OPENAI_API_KEY,
     openaiModel: process.env.OPENAI_MODEL || undefined,
     openaiContextWindow: parseContextWindow(process.env.OPENAI_CONTEXT_WINDOW),
+    bridgeOrigins,
+    bridgeToken,
   });
   server.on('error', () => {
     console.error('서버를 시작하지 못했어요. 포트 사용 여부를 확인해주세요.');
     process.exitCode = 1;
   });
-  server.listen(port, '127.0.0.1', () =>
-    console.log(`주간 업무 정리: http://127.0.0.1:${port}`),
-  );
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`주간 업무 정리: http://127.0.0.1:${port}`);
+    if (bridgeOrigins.length && bridgeToken) {
+      console.log(`브리지 허용 출처: ${bridgeOrigins.join(', ')}`);
+      console.log(`브리지 페어링 토큰: ${bridgeToken}`);
+    }
+  });
   return server;
 }
 

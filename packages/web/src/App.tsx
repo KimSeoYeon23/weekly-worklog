@@ -11,7 +11,7 @@ import {
   SkipToContent,
   TextInput,
 } from '@carbon/react';
-import { ChevronLeft, ChevronRight, Close, Help, Notebook, Report, Save, UserProfile } from '@carbon/icons-react';
+import { ChevronLeft, ChevronRight, Close, Help, Notebook, Report, Save, Settings, UserProfile } from '@carbon/icons-react';
 import { SourcePanel } from './components/SourcePanel';
 import { DraftPanel } from './components/DraftPanel';
 import { WeeklySummaryPanel } from './components/WeeklySummaryPanel';
@@ -37,6 +37,7 @@ export function App() {
   const { state, changeRange, importNotion } = worklog;
   const settingsRef = useRef<HTMLDialogElement>(null);
   const helpRef = useRef<HTMLDialogElement>(null);
+  const bridgeRef = useRef<HTMLDialogElement>(null);
   const busy = Boolean(state.busy);
   const [screen, setScreen] = useState<Screen>('worklog');
 
@@ -74,6 +75,13 @@ export function App() {
             <span className="status-dot" />
             {state.serverStatus}
           </span>
+          <HeaderGlobalAction
+            aria-label="로컬 브리지 및 API 키 설정"
+            tooltipAlignment="end"
+            onClick={() => openDialog(bridgeRef.current)}
+          >
+            <Settings size={20} />
+          </HeaderGlobalAction>
           <HeaderGlobalAction
             aria-label="사용 안내"
             tooltipAlignment="end"
@@ -266,7 +274,12 @@ export function App() {
           </footer>
         </main>
       </div>
-      <Dialogs settingsRef={settingsRef} helpRef={helpRef} worklog={worklog} />
+      <Dialogs
+        settingsRef={settingsRef}
+        helpRef={helpRef}
+        bridgeRef={bridgeRef}
+        worklog={worklog}
+      />
     </>
   );
 }

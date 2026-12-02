@@ -1108,6 +1108,36 @@ dialog > p {
 .publication-dialog {
   width: min(840px, calc(100vw - 32px));
 }
+.bridge-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+.bridge-section {
+  margin-top: 20px;
+}
+.bridge-subheading {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.bridge-help {
+  font-size: 12px;
+  color: var(--cds-text-secondary);
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+.bridge-fields {
+  display: grid;
+  gap: 12px;
+}
+.bridge-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.connection-message.error {
+  color: var(--cds-support-error, #da1e28);
+}
 .publication-counts {
   display: flex;
   flex-wrap: wrap;

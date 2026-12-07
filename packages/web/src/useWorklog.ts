@@ -9,6 +9,7 @@ import {
   writeDraft,
   toMarkdown,
   MAX_CONVERSATIONS,
+  MAX_RESUME_MARKDOWN,
 } from '@weekly-worklog/shared';
 import {
   api,
@@ -588,8 +589,9 @@ export function useWorklog() {
       const result = parseGeneratedSummary(
         raw,
         '이력서용 요약',
+        MAX_RESUME_MARKDOWN,
       );
-      markdownBlocks(result.markdown);
+      markdownBlocks(result.markdown, MAX_RESUME_MARKDOWN);
       const resume: ResumeSummary = { markdown: result.markdown, since: preview.since, weeks: preview.weeks.length };
       patchStored(
         {

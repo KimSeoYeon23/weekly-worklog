@@ -48,6 +48,7 @@ interface ReadState {
   bytes: number;
   maxBytes: number;
   truncated: boolean;
+  stopReason?: 'bytes' | 'time';
 }
 interface Message {
   role: 'user' | 'assistant';
@@ -118,6 +119,9 @@ export interface ConversationOptions {
   antigravityRoot?: string;
   listKiroSessions?: () => Promise<unknown>;
   now?: () => number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  readTimeoutMs?: number;
 }
 
 const execute = promisify(execFile);
@@ -129,7 +133,15 @@ const opaqueId = (value: unknown): value is string =>
 const nativeId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
 const labels: Record<ConversationProvider, string> = { codex: 'Codex', kiro: 'Kiro', claude: 'Claude Code', gemini: 'Gemini CLI', antigravity: 'Antigravity' };
-const maxFileBytes = 64 * 1024 * 1024;
+const defaultMaxFileBytes = 256 * 1024 * 1024;
+const defaultMaxTotalBytes = 1024 * 1024 * 1024;
+const defaultReadTimeoutMs = 45000;
+const formatByteLimit = (value: number): string =>
+  value >= 1024 * 1024 * 1024 && value % (1024 * 1024 * 1024) === 0
+    ? `${value / (1024 * 1024 * 1024)}GiB`
+    : value >= 1024 * 1024
+      ? `${Math.round(value / (1024 * 1024))}MiB`
+      : `${value}B`;
 const ttl = 15 * 60 * 1000;
 const within = (root: string, path: string): boolean => {
   const part = relative(root, path);
@@ -143,7 +155,7 @@ async function defaultKiroSessions(): Promise<unknown[]> {
   const { stdout } = await execute(
     'kiro-cli',
     ['chat', '--list-sessions', '--all-cwds', '--format', 'json'],
-    { timeout: 12000, maxBuffer: 2 * 1024 * 1024 },
+    { timeout: 25000, maxBuffer: 2 * 1024 * 1024 },
   );
   const value: unknown = JSON.parse(stdout);
   requireValue(
@@ -208,7 +220,9 @@ async function* linesFrom(
   candidate: Pick<Candidate, 'path' | 'base' | 'stat'>,
   deadline: number,
   state: ReadState,
-): AsyncGenerator<string> {
+  fileLimit = defaultMaxFileBytes,
+  now: () => number = Date.now,
+): AsyncGenerator<string[]> {
   requireValue(
     within(candidate.base, await realpath(candidate.path)),
     '대화 파일 경로를 확인하지 못했어요.',
@@ -223,23 +237,30 @@ async function* linesFrom(
       stat.isFile() &&
         stat.ino === candidate.stat.ino &&
         stat.dev === candidate.stat.dev &&
-        stat.size <= maxFileBytes,
+        stat.size <= fileLimit,
       '대화 파일을 확인하지 못했어요.',
     );
-    const stream = file.createReadStream({ autoClose: false });
+    const stream = file.createReadStream({ autoClose: false, highWaterMark: 256 * 1024 });
     const decoder = new StringDecoder('utf8');
     let pending = '';
     let dropped = false;
     let bytes = 0;
     try {
       for await (const chunk of stream) {
+        if (now() >= deadline) {
+          state.stopReason = 'time';
+          state.truncated = true;
+          break;
+        }
+        if (bytes + chunk.length > state.maxBytes) {
+          state.stopReason = 'bytes';
+          state.truncated = true;
+          break;
+        }
         bytes += chunk.length;
         state.bytes = bytes;
-        requireValue(
-          bytes <= state.maxBytes && Date.now() < deadline,
-          '대화 읽기 한도를 넘었어요.',
-        );
         const pieces = decoder.write(chunk).split('\n');
+        const batch: string[] = [];
         for (let i = 0; i < pieces.length; i++) {
           if (!dropped && pending.length + pieces[i].length <= 512 * 1024)
             pending += pieces[i];
@@ -249,14 +270,22 @@ async function* linesFrom(
             state.truncated = true;
           }
           if (i < pieces.length - 1) {
-            if (!dropped && pending.trim()) yield pending;
+            if (!dropped && pending.trim()) batch.push(pending);
             pending = '';
             dropped = false;
           }
         }
+        if (batch.length) yield batch;
       }
-      pending += decoder.end();
-      if (!dropped && pending.trim()) yield pending;
+      if (!state.stopReason) {
+        const tail = decoder.end();
+        if (!dropped && pending.length + tail.length <= 512 * 1024) {
+          pending += tail;
+          if (pending.trim()) yield [pending];
+        } else {
+          state.truncated = true;
+        }
+      }
     } finally {
       stream.destroy();
     }
@@ -378,12 +407,13 @@ async function kiroV3Candidates(
           'Kiro 메타데이터를 확인해주세요.',
         );
         let text = '';
-        for await (const line of linesFrom(
+        for await (const batch of linesFrom(
           { path, base, stat },
           deadline,
           state,
+          1024 * 1024,
         ))
-          text += line;
+          text += batch.join('');
         requireValue(!state.truncated, 'Kiro 메타데이터를 확인해주세요.');
         const metadata: unknown = JSON.parse(text);
         requireValue(
@@ -457,8 +487,9 @@ async function geminiCandidates(
         requireValue(stat.isFile() && stat.size <= 4096, 'Gemini 작업 폴더를 확인해주세요.');
         const state: ReadState = { bytes: 0, maxBytes: 4096, truncated: false };
         projectRoot = '';
-        for await (const line of linesFrom({ path: marker, base, stat }, deadline, state))
-          projectRoot += line;
+        for await (const batch of linesFrom({ path: marker, base, stat }, deadline, state, 4096))
+          projectRoot += batch.join('');
+        requireValue(!state.truncated, 'Gemini 작업 폴더를 확인해주세요.');
         projectRoot = projectRoot.trim();
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -687,6 +718,9 @@ export function createConversationStore({
   antigravityRoot = process.env.ANTIGRAVITY_HOME || join(homedir(), '.gemini', 'antigravity-cli'),
   listKiroSessions = defaultKiroSessions,
   now = Date.now,
+  maxFileBytes = defaultMaxFileBytes,
+  maxTotalBytes = defaultMaxTotalBytes,
+  readTimeoutMs = defaultReadTimeoutMs,
   // The default keeps the old behavior: a missing root fails when a list is requested.
 }: ConversationOptions = {} as ConversationOptions) {
   let index = new Map<string, { item: ConversationItem; sources: ConversationSource[] }>();
@@ -718,9 +752,23 @@ export function createConversationStore({
     listing = true;
     try {
       const canonicalRoot = await realpath(root);
+      const inventory = await listRepositories(canonicalRoot);
+      const repoRoots: { id: string; path: string }[] = [];
+      try {
+        const rootGit = await lstat(join(canonicalRoot, '.git'));
+        if (rootGit.isDirectory() || rootGit.isFile())
+          repoRoots.push({ id: '.', path: canonicalRoot });
+      } catch {}
+      for (const item of inventory.repositories) {
+        try {
+          const repoPath = await realpath(join(canonicalRoot, item.id));
+          if (within(canonicalRoot, repoPath))
+            repoRoots.push({ id: item.id, path: repoPath });
+        } catch {}
+      }
+      repoRoots.sort((a, b) => b.path.length - a.path.length || a.id.localeCompare(b.id));
       let scopes = [canonicalRoot];
       if (repositories.length) {
-        const inventory = await listRepositories(canonicalRoot);
         requireValue(
           repositories.every((id) =>
             inventory.repositories.some((item) => item.id === id),
@@ -749,16 +797,16 @@ export function createConversationStore({
         } catch {
           return null;
         }
-        return scopes.some((scope) => within(scope, path))
-          ? relative(canonicalRoot, path).split(sep).join('/') || '.'
-          : null;
+        if (!scopes.some((scope) => within(scope, path))) return null;
+        const repo = repoRoots.find((item) => within(item.path, path));
+        return repo ? repo.id : relative(canonicalRoot, path).split(sep).join('/') || '.';
       }
       let hashes: Map<string, string> | undefined;
       // ponytail: matches only sessions started at the root or a repository root; a legacy
       // folder for a subfolder is skipped until Gemini CLI migrates it to a marked slug folder.
       async function hashedRoot(hash: string): Promise<string | null> {
         hashes ??= new Map(
-          [canonicalRoot, ...(await listRepositories(canonicalRoot)).repositories.map((item) => join(canonicalRoot, item.id))]
+          [canonicalRoot, ...inventory.repositories.map((item) => join(canonicalRoot, item.id))]
             .map((path) => [createHash('sha256').update(path).digest('hex'), path]),
         );
         return hashes.get(hash) ?? null;
@@ -857,12 +905,16 @@ export function createConversationStore({
         warnings.push(
           '대화 탐색 한도로 기록 200개만 확인했어요. 일부 대화가 빠질 수 있습니다.',
         );
+      const limitedCandidates = candidates.slice(0, 200);
       const next = new Map<string, { item: ConversationItem; sources: ConversationSource[] }>();
       let bytes = 0;
       let failures = 0;
       let listLimited = false;
-      const deadline = Date.now() + 15000;
-      for (const candidate of candidates.slice(0, 200)) {
+      let stopReason: 'bytes' | 'time' | null = null;
+      let unreadAfterStop = 0;
+      const deadline = now() + readTimeoutMs;
+      for (let candidateIndex = 0; candidateIndex < limitedCandidates.length; candidateIndex++) {
+        const candidate = limitedCandidates[candidateIndex];
         if (next.size >= 200) {
           listLimited = true;
           break;
@@ -871,16 +923,20 @@ export function createConversationStore({
           failures++;
           continue;
         }
-        if (bytes >= 256 * 1024 * 1024 || Date.now() >= deadline) {
-          warnings.push(
-            '대화 읽기 용량·시간 한도로 일부 기록을 확인하지 못했어요.',
-          );
+        if (bytes >= maxTotalBytes) {
+          stopReason = 'bytes';
+          unreadAfterStop = limitedCandidates.length - candidateIndex;
+          break;
+        }
+        if (now() >= deadline) {
+          stopReason = 'time';
+          unreadAfterStop = limitedCandidates.length - candidateIndex;
           break;
         }
         const state: ReadState = {
           truncated: false,
           bytes: 0,
-          maxBytes: Math.min(maxFileBytes, 256 * 1024 * 1024 - bytes),
+          maxBytes: Math.min(maxFileBytes, maxTotalBytes - bytes),
         };
         try {
           const groups = new Map<string, { title: string; buckets: Map<string, Bucket> }>();
@@ -932,7 +988,8 @@ export function createConversationStore({
           };
           // Gemini sessions are replayed whole after reading, since later records can change earlier messages.
           const lines: string[] = [];
-          for await (const line of linesFrom(candidate, deadline, state)) {
+          readLoop: for await (const batch of linesFrom(candidate, deadline, state, maxFileBytes, now)) {
+            for (const line of batch) {
             if (candidate.source === 'gemini') {
               lines.push(line);
               continue;
@@ -953,7 +1010,7 @@ export function createConversationStore({
                 recognized = true;
                 cwd = value.payload?.cwd;
                 project = await projectFor(cwd);
-                if (project === null) break;
+                if (project === null) break readLoop;
                 continue;
               }
               if (
@@ -965,7 +1022,7 @@ export function createConversationStore({
                 project = null;
                 groups.clear();
                 state.truncated = true;
-                break;
+                break readLoop;
               }
               const message = value.payload;
               if (
@@ -1031,12 +1088,12 @@ export function createConversationStore({
                 project = null;
                 groups.clear();
                 state.truncated = true;
-                break;
+                break readLoop;
               }
               if (cwd === null || resolve(value.cwd) !== resolve(cwd as string)) {
                 cwd = value.cwd;
                 project = await projectFor(cwd);
-                if (project === null) break;
+                if (project === null) break readLoop;
               }
               role = value.type as Message['role'];
               timestamp = timeValue(value.timestamp);
@@ -1121,66 +1178,83 @@ export function createConversationStore({
                 .join('\n');
             }
             add(role, text, timestamp);
-          }
-          if (candidate.source === 'gemini') {
-            const session = geminiSession(lines);
-            if (session) {
-              recognized = true;
-              state.truncated ||= session.malformed;
-              for (const message of session.subagent ? [] : session.messages) {
-                const role = message.type === 'user' ? 'user' : message.type === 'gemini' ? 'assistant' : null;
-                // Replies that call tools are intermediate steps, like other providers' tool turns.
-                if (!role || (Array.isArray(message.toolCalls) && message.toolCalls.length)) continue;
-                // displayContent is what the user typed, before referenced files were expanded.
-                const text = geminiText(role === 'user' && message.displayContent !== undefined
-                  ? message.displayContent : message.content);
-                // Gemini CLI ignores slash commands, help requests and injected context the same way.
-                if (role === 'user' && /^\s*(?:[/?]|<session_context>|<hook_context>)/.test(text)) continue;
-                add(role, text, timeValue(message.timestamp));
-              }
             }
           }
-          if (!recognized || state.truncated) failures++;
-          if (project === null) continue;
-          for (const [project, group] of groups) {
-            const displayProject = redactSensitiveText(project);
-            const title = group.title || `${labels[candidate.source]} 대화`;
-            const sources: ConversationSource[] = [...group.buckets.entries()]
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([date, bucket]) => ({
-                source: candidate.source,
-                project: displayProject,
-                title,
-                date,
-                text: packed(bucket.messages),
-                messageCount: bucket.messages.length,
-                truncated: state.truncated || bucket.truncated,
-              }));
-            const id = randomBytes(16).toString('hex');
-            const item: ConversationItem = {
-              id,
-              source: candidate.source,
-              project: displayProject,
-              title,
-              dates: sources.map((item) => item.date),
-              messageCount: sources.reduce(
-                (sum, item) => sum + item.messageCount,
-                0,
-              ),
-              characters: sources.reduce(
-                (sum, item) => sum + item.text.length,
-                0,
-              ),
-              truncated: sources.some((item) => item.truncated),
-            };
-            next.set(id, { item, sources });
+          if (state.stopReason) {
+            stopReason = state.stopReason;
+            unreadAfterStop = limitedCandidates.length - candidateIndex;
+            failures++;
+          } else {
+            if (candidate.source === 'gemini') {
+              const session = geminiSession(lines);
+              if (session) {
+                recognized = true;
+                state.truncated ||= session.malformed;
+                for (const message of session.subagent ? [] : session.messages) {
+                  const role = message.type === 'user' ? 'user' : message.type === 'gemini' ? 'assistant' : null;
+                  // Replies that call tools are intermediate steps, like other providers' tool turns.
+                  if (!role || (Array.isArray(message.toolCalls) && message.toolCalls.length)) continue;
+                  // displayContent is what the user typed, before referenced files were expanded.
+                  const text = geminiText(role === 'user' && message.displayContent !== undefined
+                    ? message.displayContent : message.content);
+                  // Gemini CLI ignores slash commands, help requests and injected context the same way.
+                  if (role === 'user' && /^\s*(?:[/?]|<session_context>|<hook_context>)/.test(text)) continue;
+                  add(role, text, timeValue(message.timestamp));
+                }
+              }
+            }
+            if (!recognized || state.truncated) failures++;
+            if (project !== null) {
+              for (const [project, group] of groups) {
+                const displayProject = redactSensitiveText(project);
+                const title = group.title || `${labels[candidate.source]} 대화`;
+                const sources: ConversationSource[] = [...group.buckets.entries()]
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([date, bucket]) => ({
+                    source: candidate.source,
+                    project: displayProject,
+                    title,
+                    date,
+                    text: packed(bucket.messages),
+                    messageCount: bucket.messages.length,
+                    truncated: state.truncated || bucket.truncated,
+                  }));
+                const id = randomBytes(16).toString('hex');
+                const item: ConversationItem = {
+                  id,
+                  source: candidate.source,
+                  project: displayProject,
+                  title,
+                  dates: sources.map((item) => item.date),
+                  messageCount: sources.reduce(
+                    (sum, item) => sum + item.messageCount,
+                    0,
+                  ),
+                  characters: sources.reduce(
+                    (sum, item) => sum + item.text.length,
+                    0,
+                  ),
+                  truncated: sources.some((item) => item.truncated),
+                };
+                next.set(id, { item, sources });
+              }
+            }
           }
         } catch {
           failures++;
         } finally {
           bytes += state.bytes;
         }
+        if (stopReason) break;
       }
+      if (stopReason === 'bytes')
+        warnings.push(
+          `대화 읽기 용량 한도(${formatByteLimit(maxTotalBytes)})에 도달해 남은 기록 ${unreadAfterStop}개를 확인하지 못했어요.`,
+        );
+      else if (stopReason === 'time')
+        warnings.push(
+          `대화 읽기 시간 한도(${Math.max(1, Math.round(readTimeoutMs / 1000))}초)에 도달해 남은 기록 ${unreadAfterStop}개를 확인하지 못했어요.`,
+        );
       if (listLimited)
         warnings.push('대화 목록 한도로 최대 200개만 표시해요. 일부 작업 폴더의 대화가 빠질 수 있습니다.');
       if (failures)

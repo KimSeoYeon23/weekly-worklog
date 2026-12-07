@@ -55,7 +55,6 @@ export function summarySources(payload: unknown): SummarySource[] {
     '주간 요약을 만들 날짜별 초안이 필요해요.',
   );
   const seen = new Set<unknown>();
-  let size = 0;
   const sources = payload.entries.map((entry: unknown) => {
     requireValue(
       record(entry) &&
@@ -68,14 +67,9 @@ export function summarySources(payload: unknown): SummarySource[] {
       '주간 요약의 날짜·초안을 확인해주세요. 날짜별로 중복 없이 12,000자까지 사용할 수 있어요.',
     );
     seen.add(entry.date);
-    size += entry.markdown.length;
     // `entry.date` is one of the validated dates above.
     return { date: entry.date as string, text: entry.markdown };
   });
-  requireValue(
-    size <= 30000,
-    '주간 요약은 일별 초안 합계 30,000자까지 사용할 수 있어요. 내용을 줄여주세요.',
-  );
   return sources
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((source, index) => ({ id: `d${index}`, ...source }));

@@ -158,10 +158,14 @@ export function richText(text: string): RichText[] {
   }));
 }
 
-export function markdownBlocks(markdown: unknown): MarkdownBlock[] {
+export const MAX_RESUME_MARKDOWN = 50000;
+
+export function markdownBlocks(markdown: unknown, maxLength = 12000): MarkdownBlock[] {
   requireValue(
-    typeof markdown === 'string' && markdown.length <= 12000,
-    '하루 초안은 12,000자까지 반영할 수 있어요.',
+    typeof markdown === 'string' && markdown.length <= maxLength,
+    maxLength === 12000
+      ? '하루 초안은 12,000자까지 반영할 수 있어요.'
+      : `내용은 ${maxLength.toLocaleString('ko-KR')}자까지 반영할 수 있어요.`,
   );
   const blocks: MarkdownBlock[] = [];
   let parentBullet: BulletBlock | undefined;

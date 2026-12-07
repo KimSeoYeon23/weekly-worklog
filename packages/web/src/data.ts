@@ -1,5 +1,5 @@
 import {
-  requireValue, validateRange, MAX_CONVERSATION_SOURCES,
+  requireValue, validateRange, MAX_CONVERSATION_SOURCES, MAX_RESUME_MARKDOWN,
 } from '@weekly-worklog/shared';
 import type {
   Bootstrap,
@@ -309,12 +309,13 @@ export function parseConversationPreview(
 export function parseGeneratedSummary(
   value: unknown,
   label = '주간 요약',
+  maxLength = 12000,
 ): GeneratedSummary {
   requireValue(
     record(value) &&
       typeof value.markdown === 'string' &&
       value.markdown.trim() &&
-      value.markdown.length <= 12000 &&
+      value.markdown.length <= maxLength &&
       typeof value.model === 'string' &&
       /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}$/.test(value.model),
     `${label} 응답을 확인하지 못했어요. 기존 요약은 유지됩니다.`,
@@ -323,12 +324,12 @@ export function parseGeneratedSummary(
 }
 
 export const parseStoredResume = (raw: string): ResumeSummary => {
-  requireValue(raw.length <= 20000, '저장된 이력서용 요약이 너무 커요.');
+  requireValue(raw.length <= 100000, '저장된 이력서용 요약이 너무 커요.');
   const value: unknown = JSON.parse(raw);
   requireValue(
     record(value) &&
       typeof value.markdown === 'string' &&
-      value.markdown.length <= 12000 &&
+      value.markdown.length <= MAX_RESUME_MARKDOWN &&
       typeof value.since === 'string' &&
       /^\d{4}-\d{2}-\d{2}$/.test(value.since) &&
       Number.isInteger(value.weeks) &&
@@ -339,7 +340,7 @@ export const parseStoredResume = (raw: string): ResumeSummary => {
 };
 
 export function parseStoredSummary(raw: string, range: Range): WeeklySummary {
-  requireValue(raw.length <= 150000, '저장된 주간 요약이 너무 커요.');
+  requireValue(raw.length <= 1000000, '저장된 주간 요약이 너무 커요.');
   const value: unknown = JSON.parse(raw);
   const dates = validateRange(range.start, range.end);
   requireValue(
@@ -354,11 +355,7 @@ export function parseStoredSummary(raw: string, range: Range): WeeklySummary {
         (item) => dates.includes(item.date) && item.markdown.trim(),
       ) &&
       new Set(value.sourceEntries.map((item) => item.date)).size ===
-        value.sourceEntries.length &&
-      value.sourceEntries.reduce(
-        (size, item) => size + item.markdown.length,
-        0,
-      ) <= 30000,
+        value.sourceEntries.length,
     '저장된 주간 요약을 확인해주세요.',
   );
   return { markdown: value.markdown, sourceEntries: value.sourceEntries };
@@ -400,7 +397,6 @@ export function parseNotionEntries(value: unknown, range: Range) {
       value.entries.every(entry) &&
       value.entries.every((item) => dates.includes(item.date) && item.markdown.trim()) &&
       new Set(value.entries.map((item) => item.date)).size === value.entries.length &&
-      value.entries.reduce((size, item) => size + item.markdown.length, 0) <= 30000 &&
       strings(value.warnings) && value.warnings.length <= 40 &&
       value.warnings.every((warning) => warning.length <= 1000),
     '노션 기록 응답을 확인하지 못했어요. 기존 초안은 유지됩니다.',
@@ -426,7 +422,7 @@ export function parseResumePreview(value: unknown): ResumePreview {
         Number.isInteger(week.days) && (week.days as number) >= 1 && (week.days as number) <= 7 &&
         Number.isInteger(week.characters) && (week.characters as number) > 0) &&
       Array.isArray(value.emptyWeeks) && value.emptyWeeks.length <= 60 && value.emptyWeeks.every(range) &&
-      Number.isInteger(value.characters) && (value.characters as number) <= 600000 &&
+      positiveInteger(value.characters, Number.MAX_SAFE_INTEGER) &&
       strings(value.warnings) && value.warnings.length <= 40 &&
       value.warnings.every((warning) => warning.length <= 1000),
     '노션 기록 확인 결과를 읽지 못했어요. 노션 기록을 다시 확인해주세요.',
@@ -446,8 +442,7 @@ export function parsePublicationPreview(value: unknown, range: Range): Publicati
     item.markdown.trim().length > 0 && typeof item.title === 'string' && item.title.length <= 200;
   requireValue(record(value) && appReference(value.previewId) &&
     Array.isArray(value.existing) && value.existing.length <= 1000 && value.existing.every(task) &&
-    new Set(value.existing.map(item => item.id)).size === value.existing.length &&
-    value.existing.reduce((sum, item) => sum + item.markdown.length, 0) <= 30000,
+    new Set(value.existing.map(item => item.id)).size === value.existing.length,
     '노션 비교 결과를 확인하지 못했어요. 기존 기록을 다시 비교해주세요.');
   const existing = value.existing;
   requireValue(
@@ -588,7 +583,13 @@ export async function api(path: string, body?: unknown): Promise<unknown> {
   try {
     response = await fetch(`${bridgeConfig.url}${path}`, {
       credentials: bridgeConfig.url ? 'omit' : 'same-origin',
-      signal: AbortSignal.timeout(['/api/generate', '/api/summarize', '/api/resume', '/api/resume/preview'].includes(path) ? 300000 : 180000),
+      signal: AbortSignal.timeout(
+        path === '/api/resume/preview'
+          ? 600000
+          : ['/api/generate', '/api/summarize', '/api/resume'].includes(path)
+            ? 300000
+            : 180000,
+      ),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(body
         ? {

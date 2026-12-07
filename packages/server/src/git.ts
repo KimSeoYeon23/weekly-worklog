@@ -298,7 +298,13 @@ export async function collectCommits(
 }
 
 const sourceExtensions =
-  /\.(?:[cm]?js|jsx|tsx?|py|go|java|kt|css|scss|html|vue|svelte|rs|rb|sh)$/i;
+  /\.(?:[cm]?js|jsx|tsx?|py|go|java|kt|css|scss|html|vue|svelte|rs|rb|sh|sql)$/i;
+const maxCommitFiles = 40;
+const maxCommitBody = 3000;
+const maxCommitStats = 2000;
+const maxCommitPatch = 12000;
+const maxCommitContext = 18000;
+const maxTotalContext = 480000;
 function contextFile(path: string): boolean {
   return (
     path.length <= 1024 &&
@@ -404,7 +410,7 @@ export async function readCommitContexts(
       )
         .split('\0')
         .filter(Boolean);
-      const selected = files.filter(contextFile).slice(0, 20);
+      const selected = files.filter(contextFile).slice(0, maxCommitFiles);
       const body = safeContext(
         await git(path, [
           'show',
@@ -414,7 +420,7 @@ export async function readCommitContexts(
           commit.hash,
           '--',
         ]),
-        1000,
+        maxCommitBody,
       ).trim();
       const stats = selected.length
         ? safeContext(
@@ -426,19 +432,18 @@ export async function readCommitContexts(
               '--',
               ...selected,
             ]),
-            1000,
+            maxCommitStats,
           )
         : '';
-      const snippets = [];
-      const snippetLimit = Math.floor(
-        (3500 - selected.reduce((size, file) => size + file.length + 4, 0)) /
-          Math.max(1, selected.length),
-      );
+      const snippets: string[] = [];
+      let remainingPatch =
+        maxCommitPatch -
+        selected.reduce((size, file) => size + file.length + 4, 0);
       requireValue(
-        !selected.length || snippetLimit >= 80,
+        !selected.length || Math.floor(remainingPatch / selected.length) >= 80,
         '변경 파일 경로가 너무 길어요.',
       );
-      for (const file of selected) {
+      for (const [index, file] of selected.entries()) {
         requireValue(Date.now() < deadline, '코드 분석 시간 한도를 넘었어요.');
         const patch = await git(path, [
           ...base,
@@ -455,11 +460,18 @@ export async function readCommitContexts(
             (line) => /^@@|^[+-]/.test(line) && !/^--- |^\+\+\+ /.test(line),
           )
           .join('\n');
-        snippets.push(`${file}:\n${safeContext(changes, snippetLimit)}`);
+        const remainingFiles = selected.length - index;
+        const snippetLimit = Math.max(
+          80,
+          Math.floor(remainingPatch / remainingFiles),
+        );
+        const excerpt = safeContext(changes, snippetLimit);
+        remainingPatch = Math.max(0, remainingPatch - excerpt.length);
+        snippets.push(`${file}:\n${excerpt}`);
       }
       const patch = snippets.join('\n\n');
       context = `변경 파일: 전체 ${files.length}개 파일, 분석 ${selected.length}개 파일, ${files.length - selected.length}개 파일 제외(민감·생성·비소스 파일 또는 개수 한도).\n커밋 본문: ${body || '미기재'}\n파일별 추가·삭제 줄 수:\n${stats || '분석 대상 없음'}\n코드 변경 근거(일부):\n${patch || '분석 대상 없음'}`;
-      context = safeContext(context, 6000);
+      context = safeContext(context, maxCommitContext);
     } catch {
       requireValue(
         false,
@@ -468,13 +480,13 @@ export async function readCommitContexts(
       );
     }
     requireValue(
-      context.length <= 6000,
+      context.length <= maxCommitContext,
       '커밋 변경 내용의 길이 한도를 넘었어요.',
     );
     total += context.length;
     requireValue(
-      total <= 240000,
-      '코드 분석 자료가 240,000자를 넘어요. 기간이나 저장소를 줄여주세요.',
+      total <= maxTotalContext,
+      '코드 분석 자료가 480,000자를 넘어요. 기간이나 저장소를 줄여주세요.',
     );
     contexts.set(`${commit.repository}\0${commit.hash}`, context);
   }

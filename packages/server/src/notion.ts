@@ -8,6 +8,7 @@ import {
   richText,
   kstDate,
   monthsBefore,
+  MAX_RESUME_MARKDOWN,
 } from '@weekly-worklog/shared';
 import type { StatusError } from '@weekly-worklog/shared';
 import type {
@@ -53,6 +54,11 @@ interface NotionOptions {
   resumeParentId?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  resumeRequestBudget?: number;
+}
+interface RequestControls {
+  schedule?: <T>(task: () => Promise<T>) => Promise<T>;
+  beforeAttempt?: () => void;
 }
 // Range fields straight from a request; validateRange checks them before use.
 interface UncheckedRange {
@@ -138,20 +144,165 @@ const pageTitle = (page: NotionObject): string =>
     )?.title,
   );
 
+const DEFAULT_RESUME_REQUEST_BUDGET = 3000;
+const RESUME_CONCURRENCY = 3;
+const weekContainers = new Set([
+  'child_page',
+  'toggle',
+  'heading_1',
+  'heading_2',
+  'heading_3',
+  'callout',
+  'column_list',
+  'column',
+  'synced_block',
+]);
+
+const shiftIsoDate = (iso: string, days: number): string => {
+  const [year, month, day] = iso.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+};
+
+const monthEnd = (year: number, month: number): string =>
+  new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+
+// A 7-day buffer prevents skipping cross-month or cross-year week pages filed under an adjacent period container.
+const overlapsPeriod = (period: { start: string; end: string }, since: string, until: string): boolean =>
+  shiftIsoDate(period.end, 7) >= since && shiftIsoDate(period.start, -7) <= until;
+
+const containerPeriod = (
+  label: string,
+  inheritedYear?: number,
+): { start: string; end: string; year: number } | null => {
+  const trimmed = label.trim();
+  if (!trimmed) return null;
+  const yearMonth = trimmed.match(/^(\d{4})\s*(?:[./-]|년\s*)\s*(0?[1-9]|1[0-2])\s*월?$/);
+  if (yearMonth) {
+    const year = Number(yearMonth[1]);
+    if (year < 1970 || year > 2100) return null;
+    const month = Number(yearMonth[2]);
+    return {
+      start: `${year}-${String(month).padStart(2, '0')}-01`,
+      end: monthEnd(year, month),
+      year,
+    };
+  }
+  const quarter = trimmed.match(/^(\d{4})\s*(?:년\s*([1-4])\s*분기|[-.\s]*Q([1-4]))$/i);
+  if (quarter) {
+    const year = Number(quarter[1]);
+    if (year < 1970 || year > 2100) return null;
+    const q = Number(quarter[2] ?? quarter[3]);
+    const startMonth = (q - 1) * 3 + 1;
+    const endMonth = q * 3;
+    return {
+      start: `${year}-${String(startMonth).padStart(2, '0')}-01`,
+      end: monthEnd(year, endMonth),
+      year,
+    };
+  }
+  const half = trimmed.match(/^(\d{4})\s*년?\s*(상반기|하반기)$/);
+  if (half) {
+    const year = Number(half[1]);
+    if (year < 1970 || year > 2100) return null;
+    return half[2] === '상반기'
+      ? { start: `${year}-01-01`, end: `${year}-06-30`, year }
+      : { start: `${year}-07-01`, end: `${year}-12-31`, year };
+  }
+  const yearOnly = trimmed.match(/^(\d{4})\s*년?$/);
+  if (yearOnly) {
+    const year = Number(yearOnly[1]);
+    if (year < 1970 || year > 2100) return null;
+    return { start: `${year}-01-01`, end: `${year}-12-31`, year };
+  }
+  if (inheritedYear !== undefined) {
+    const monthOnly = trimmed.match(/^(0?[1-9]|1[0-2])\s*월$/);
+    if (monthOnly) {
+      const month = Number(monthOnly[1]);
+      return {
+        start: `${inheritedYear}-${String(month).padStart(2, '0')}-01`,
+        end: monthEnd(inheritedYear, month),
+        year: inheritedYear,
+      };
+    }
+  }
+  return null;
+};
+
+const containerLabel = (block: NotionObject): string =>
+  block.type === 'child_page'
+    ? (typeof block.child_page?.title === 'string' ? block.child_page.title.trim() : '')
+    : text(notionContent(block)?.rich_text).trim();
+
+const createLimiter = (max: number) => {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  const acquire = async (): Promise<void> => {
+    if (active < max) {
+      active++;
+      return;
+    }
+    await new Promise<void>((resolve) => queue.push(resolve));
+  };
+  const release = () => {
+    const next = queue.shift();
+    if (next) next();
+    else active--;
+  };
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    await acquire();
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  };
+};
+
+const runConcurrent = async <T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+  options: { stop: { aborted: boolean }; abortSignal: symbol | Error },
+): Promise<R[]> => {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let hasError = false;
+  let firstError: unknown;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!hasError && !options.stop.aborted) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (error) {
+        if (error !== options.abortSignal && !hasError) {
+          hasError = true;
+          firstError = error;
+          options.stop.aborted = true;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (hasError) throw firstError;
+  return results;
+};
+
 export function createNotion({
   token,
   parentId,
   resumeParentId,
   fetchImpl = fetch,
   now = Date.now,
+  resumeRequestBudget = DEFAULT_RESUME_REQUEST_BUDGET,
 }: NotionOptions = {}) {
   let publishing = false;
   let confirming = false;
   let creatingResume = false;
   const previews = new Map<string, PreviewState>();
   const resumePreviews = new Map<string, { summaries: (Range & { markdown: string })[]; expires: number }>();
-  // Every Notion fetch, retries included; resume reads check their share against a budget.
-  let requests = 0;
   const opaque = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   const validParent = typeof parentId === 'string' &&
     /^[a-f0-9]{32}$/i.test(parentId.replaceAll('-', ''));
@@ -161,82 +312,94 @@ export function createNotion({
     path: string,
     method = 'GET',
     body?: object,
+    controls?: RequestControls,
   ): Promise<NotionResponse> {
     requireValue(
       token,
       '노션 연결을 위해 서버의 NOTION_TOKEN을 설정해주세요.',
       503,
     );
-    const send = async () => {
-      requests++;
+    const run = async (): Promise<NotionResponse> => {
+      const send = async () => {
+        controls?.beforeAttempt?.();
+        try {
+          return await fetchImpl(`https://api.notion.com/v1${path}`, {
+            method,
+            redirect: 'error',
+            signal: AbortSignal.timeout(15000),
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Notion-Version': '2026-03-11',
+              'Content-Type': 'application/json',
+            },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(
+              '노션 응답을 확인하지 못했어요. 다시 시도하면 기존 반영 여부를 먼저 확인합니다.',
+            ),
+            { status: 502 },
+          );
+        }
+      };
+      // Rate-limited reads wait for Notion's Retry-After (at most 60 seconds, 3 times); writes are never retried.
+      const retryAfter = (value: Response): number | null => {
+        if ((method !== 'GET' && path !== '/search') || ![429, 529].includes(value.status)) return null;
+        const header = value.headers.get('retry-after') ?? '';
+        return /^\d{1,2}$/.test(header) && Number(header) <= 60 ? Number(header) : null;
+      };
+      let response = await send();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const seconds = retryAfter(response);
+        if (seconds === null) break;
+        await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+        response = await send();
+      }
+      const messages: Record<number, string> = {
+        401: '노션 연결 토큰을 확인해주세요.',
+        403: '노션 페이지 공유와 콘텐츠 읽기·추가 권한을 확인해주세요.',
+        404: '노션 페이지에 접근할 수 없어요. 연결에 페이지를 공유해주세요.',
+        429: '노션 요청이 많아요. 잠시 후 다시 시도해주세요.',
+      };
+      requireValue(
+        response.ok,
+        messages[response.status] ??
+          '노션 요청이 실패했어요. 페이지와 연결 설정을 확인해주세요.',
+        502,
+      );
       try {
-        return await fetchImpl(`https://api.notion.com/v1${path}`, {
-          method,
-          redirect: 'error',
-          signal: AbortSignal.timeout(15000),
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Notion-Version': '2026-03-11',
-            'Content-Type': 'application/json',
-          },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-        });
+        return (await response.json()) as NotionResponse;
       } catch {
-        throw Object.assign(
-          new Error(
-            '노션 응답을 확인하지 못했어요. 다시 시도하면 기존 반영 여부를 먼저 확인합니다.',
-          ),
-          { status: 502 },
-        );
+        throw Object.assign(new Error('노션 응답 형식을 확인하지 못했어요.'), {
+          status: 502,
+        });
       }
     };
-    // Rate-limited reads wait for Notion's Retry-After (at most 60 seconds, 3 times); writes are never retried.
-    const retryAfter = (value: Response): number | null => {
-      if ((method !== 'GET' && path !== '/search') || ![429, 529].includes(value.status)) return null;
-      const header = value.headers.get('retry-after') ?? '';
-      return /^\d{1,2}$/.test(header) && Number(header) <= 60 ? Number(header) : null;
-    };
-    let response = await send();
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const seconds = retryAfter(response);
-      if (seconds === null) break;
-      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-      response = await send();
-    }
-    const messages: Record<number, string> = {
-      401: '노션 연결 토큰을 확인해주세요.',
-      403: '노션 페이지 공유와 콘텐츠 읽기·추가 권한을 확인해주세요.',
-      404: '노션 페이지에 접근할 수 없어요. 연결에 페이지를 공유해주세요.',
-      429: '노션 요청이 많아요. 잠시 후 다시 시도해주세요.',
-    };
-    requireValue(
-      response.ok,
-      messages[response.status] ??
-        '노션 요청이 실패했어요. 페이지와 연결 설정을 확인해주세요.',
-      502,
-    );
-    try {
-      return (await response.json()) as NotionResponse;
-    } catch {
-      throw Object.assign(new Error('노션 응답 형식을 확인하지 못했어요.'), {
-        status: 502,
-      });
-    }
+    return controls?.schedule ? controls.schedule(run) : run();
   }
 
-  async function list(path: string, body?: object): Promise<NotionObject[]> {
+  async function list(path: string, body?: object, controls?: RequestControls): Promise<NotionObject[]> {
     const results: NotionObject[] = [];
     let cursor: string | undefined;
     const seen = new Set<string>();
     for (let page = 0; page < 100; page++) {
       const response = body
-        ? await request(path, 'POST', {
-            ...body,
-            page_size: 100,
-            ...(cursor ? { start_cursor: cursor } : {}),
-          })
+        ? await request(
+            path,
+            'POST',
+            {
+              ...body,
+              page_size: 100,
+              ...(cursor ? { start_cursor: cursor } : {}),
+            },
+            controls,
+          )
         : await request(
             `${path}?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`,
+            'GET',
+            undefined,
+            controls,
           );
       requireValue(
         Array.isArray(response.results),
@@ -334,10 +497,10 @@ export function createNotion({
   async function readRecords(
     { start, end }: UncheckedRange,
     dates: string[],
-    options: { page?: NotionPage; skipMissing?: boolean } = {},
+    options: { page?: NotionPage; skipMissing?: boolean; controls?: RequestControls } = {},
   ) {
     const page = options.page ?? await findWeek({ start, end });
-    const blocks = await list(`/blocks/${page.id}/children`);
+    const blocks = await list(`/blocks/${page.id}/children`, undefined, options.controls);
     const dateOf = (block: NotionObject): string | null => {
       if (!/^heading_[123]$/.test(block.type)) return null;
       const label = text(notionContent(block)?.rich_text).trim().replaceAll('.', '-');
@@ -352,7 +515,6 @@ export function createNotion({
       );
     let count = blocks.length;
     let reads = 0;
-    let rawSize = 0;
     let redacted = false;
     const version = createHash('sha256').update(page.id);
     const marker = /^업무 기록 · \d{4}-\d{2}-\d{2} · [a-f0-9]{16}$/;
@@ -362,7 +524,7 @@ export function createNotion({
     ]);
     async function childrenOf(block: NotionObject): Promise<NotionObject[]> {
       requireValue(++reads <= 300, '노션의 중첩 기록이 너무 많아요. 기존 초안은 유지됩니다.');
-      const children = await list(`/blocks/${id(block.id)}/children`);
+      const children = await list(`/blocks/${id(block.id)}/children`, undefined, options.controls);
       count += children.length;
       return children;
     }
@@ -379,8 +541,6 @@ export function createNotion({
         requireValue(supported.has(block.type), '노션 기록에 지원하지 않는 블록이 있어요. 텍스트·제목·목록·토글만 불러올 수 있으며 기존 초안은 유지됩니다.');
         const raw = text(notionContent(block)?.rich_text).replace(/\r\n?/g, '\n');
         version.update(JSON.stringify([block.id, block.type, raw, block.has_children, block.to_do?.checked]));
-        rawSize += raw.length;
-        requireValue(rawSize <= 60000, '노션 기록이 너무 커요. 기존 초안은 유지됩니다.');
         if (block.type === 'paragraph' && marker.test(raw.trim())) continue;
         const wrapper = block.type === 'toggle' && (marker.test(raw.trim()) || raw.startsWith('업무 · '));
         const clean = redactSensitiveText(raw).trim();
@@ -401,7 +561,6 @@ export function createNotion({
     }
     const entries: Entry[] = [];
     const segments: Entry[] = [];
-    let size = 0;
     for (const date of dates.filter((value) => headings(value) === 1)) {
       const from = blocks.findIndex((block) => dateOf(block) === date) + 1;
       let to = from;
@@ -431,8 +590,6 @@ export function createNotion({
       const markdown = parts.join('\n');
       if (!markdown) continue;
       markdownBlocks(markdown);
-      size += markdown.length;
-      requireValue(size <= 30000, '노션 주간 기록은 합계 30,000자까지 불러올 수 있어요. 기존 초안은 유지됩니다.');
       entries.push({ date, markdown });
     }
     return {
@@ -450,14 +607,20 @@ export function createNotion({
     return result;
   }
 
-  // Week pages titled `YYYY.MM.DD ~ YYYY.MM.DD` in the parent page and up to three levels of toggles or sub-pages below it.
+  // Week pages titled `YYYY.MM.DD ~ YYYY.MM.DD` in the parent page and up to three levels of containers below it.
   // The tree is read instead of /search because search results lag and are not a complete inventory.
   const weekTitle = /^(\d{4})\.(\d{2})\.(\d{2})\s*[~～〜]\s*(\d{4})\.(\d{2})\.(\d{2})$/;
-  async function findWeeks(since: string, until: string, budget: () => void) {
+  async function findWeeks(
+    since: string,
+    until: string,
+    controls: RequestControls,
+    stop: { aborted: boolean },
+    abortSignal: Error,
+  ) {
     const weeks = new Map<string, NotionPage & Range>();
-    const visit = async (blockId: string, depth: number): Promise<void> => {
-      budget();
-      for (const block of await list(`/blocks/${blockId}/children`)) {
+    const visit = async (blockId: string, depth: number, inheritedYear?: number): Promise<void> => {
+      const nextContainers: { id: string; depth: number; year?: number }[] = [];
+      for (const block of await list(`/blocks/${blockId}/children`, undefined, controls)) {
         if (block.archived || block.in_trash) continue;
         const title = block.type === 'child_page' && typeof block.child_page?.title === 'string'
           ? block.child_page.title.trim() : '';
@@ -474,7 +637,19 @@ export function createNotion({
           requireValue(!weeks.has(`${start}:${end}`),
             `${title}: 같은 주차의 페이지가 여러 개예요. 노션에서 중복 페이지를 정리해주세요.`, 409);
           weeks.set(`${start}:${end}`, { id: id(block.id), title, url: `https://www.notion.so/${id(block.id)}`, start, end });
-        } else if (block.has_children && depth < 3) await visit(id(block.id), depth + 1);
+        } else if (block.has_children && depth < 3 && weekContainers.has(block.type)) {
+          const period = containerPeriod(containerLabel(block), inheritedYear);
+          if (period && !overlapsPeriod(period, since, until)) continue;
+          nextContainers.push({ id: id(block.id), depth: depth + 1, year: period?.year ?? inheritedYear });
+        }
+      }
+      if (nextContainers.length) {
+        await runConcurrent(
+          nextContainers,
+          RESUME_CONCURRENCY,
+          (item) => visit(item.id, item.depth, item.year),
+          { stop, abortSignal },
+        );
       }
     };
     await visit(id(parentId), 0);
@@ -487,24 +662,54 @@ export function createNotion({
     requireValue(validParent, '서버의 NOTION_PARENT_PAGE_ID에 사용할 노션 상위 페이지 ID를 설정해주세요.', 503);
     const until = kstDate(new Date(now()));
     const since = monthsBefore(until, months as number);
-    // ponytail: a fixed request budget (about 3 minutes at Notion's 180 requests/minute), raise it if real periods need more.
-    const limit = requests + 600;
-    const budget = () => requireValue(requests <= limit,
-      '노션 기록이 많아 요청 한도를 넘었어요. 이력서용 요약 기간을 줄여주세요.', 409);
+    const budgetLimit = resumeRequestBudget;
+    let used = 0;
+    let budgetError: StatusError | null = null;
+    const abortSignal = new Error('resume-preview-aborted');
+    const stop = { aborted: false };
+    const schedule = createLimiter(RESUME_CONCURRENCY);
+    const controls: RequestControls = {
+      schedule,
+      beforeAttempt: () => {
+        if (budgetError) throw budgetError;
+        if (stop.aborted) throw abortSignal;
+        if (used >= budgetLimit) {
+          budgetError = Object.assign(
+            new Error('노션 기록이 많아 요청 한도를 넘었어요. 이력서용 요약 기간을 줄여주세요.'),
+            { status: 409 },
+          );
+          stop.aborted = true;
+          throw budgetError;
+        }
+        used++;
+      },
+    };
+    const found = await findWeeks(since, until, controls, stop, abortSignal);
+    const results = await runConcurrent(
+      found,
+      RESUME_CONCURRENCY,
+      async (page) => {
+        const range = { start: page.start, end: page.end };
+        try {
+          const records = await readRecords(range, validateRange(page.start, page.end), {
+            page,
+            skipMissing: true,
+            controls,
+          });
+          return { range, records };
+        } catch (error) {
+          if (error === budgetError || error === abortSignal) throw error;
+          throw Object.assign(new Error(`${page.title}: ${(error as Error).message}`),
+            { status: (error as StatusError).status ?? 502 });
+        }
+      },
+      { stop, abortSignal },
+    );
     const summaries: (Range & { markdown: string })[] = [];
     const weeks: ResumePreview['weeks'] = [];
     const emptyWeeks: Range[] = [];
     const warnings = new Set<string>();
-    for (const page of await findWeeks(since, until, budget)) {
-      budget();
-      const range = { start: page.start, end: page.end };
-      let records: Awaited<ReturnType<typeof readRecords>>;
-      try {
-        records = await readRecords(range, validateRange(page.start, page.end), { page, skipMissing: true });
-      } catch (error) {
-        throw Object.assign(new Error(`${page.title}: ${(error as Error).message}`),
-          { status: (error as StatusError).status ?? 502 });
-      }
+    for (const { range, records } of results) {
       if (!records.entries.length) {
         emptyWeeks.push(range);
         continue;
@@ -542,7 +747,7 @@ export function createNotion({
     requireValue(typeof resumeParentId === 'string' && /^[a-f0-9]{32}$/i.test(resumeParentId.replaceAll('-', '')),
       '서버의 NOTION_RESUME_PARENT_PAGE_ID에 이력서 페이지를 만들 노션 상위 페이지 ID를 설정해주세요.', 503);
     const invalid = '노션에 만들 이력서용 요약을 확인해주세요. 이력서용 요약을 다시 만든 뒤 시도해주세요.';
-    requireValue(typeof markdown === 'string' && markdown.length <= 12000 && !/[\x00-\x09\x0b-\x1f\x7f]/.test(markdown), invalid);
+    requireValue(typeof markdown === 'string' && markdown.length <= MAX_RESUME_MARKDOWN && !/[\x00-\x09\x0b-\x1f\x7f]/.test(markdown), invalid);
     const [first, ...rows] = markdown.split('\n');
     const title = first.match(/^### (이력서용 요약 · \d{4}\.\d{2}\.\d{2} ~ \d{4}\.\d{2}\.\d{2})$/)?.[1];
     requireValue(title, invalid);
